@@ -690,7 +690,7 @@ export function build(
         failure: 'mixed_order',
       })
 
-      order.failures = [...new Set([...order.failures, 'mixed_order'])]
+      order.failures = [...new Set<FailureType>([...order.failures, 'mixed_order'])]
     }
   }
 
