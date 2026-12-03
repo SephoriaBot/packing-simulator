@@ -1,42 +1,28 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  build,
-  BOXES,
-  DUNNAGE,
-  selectPackage,
-  calculateExpectedWeight,
-  getWeightRange,
-  type Scenario,
-  type Order,
-  type Item,
-} from './sim'
+import { build, BOXES, CHUTES, DUNNAGE, TOLERANCE, type Scenario, type Order, type Item, type Opts, type Dept } from './sim'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
-type Spot = { wall: number; chute: number }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
 
-const SETTINGS = { afeWalls: 14, smartPackWalls: 1, chutesPerWall: 4 }
+const DEFAULTS: Opts = { afeOrders: 8, spOrders: 8, afeWalls: 3, spWalls: 1, sorterErr: 0.15 }
+const NAME: Record<Dept, string> = { AFE: 'AFE', SMART_PACK: 'Smart Pack' }
 const sum = (xs: Item[]) => xs.reduce((a, i) => a + i.w, 0)
-const isLeak = (o: Order) => (o.expectedDept ?? o.dept) !== 'AFE'
 const label = (k: string) => k.replace(/_/g, ' ')
 
-// Removes an item from wherever it is and, if `to` is given, puts it there.
-function moveItem(p: Scenario, it: Item, to?: Spot): Scenario {
-  const id = it.id.replace(/-MIXED$/, '')
-  const already = !!to && p.locations.some((l) => l.wall === to.wall && l.chute === to.chute && l.items.some((x) => x.id === id))
+// Moves an item to another chute on the same wall, or removes it if no chute is given.
+function moveItem(p: Scenario, it: Item, wall: number, chute?: number): Scenario {
   return {
     ...p,
-    locations: p.locations.map((l) => {
-      const rest = l.items.filter((x) => x.id !== it.id)
-      const add = !!to && !already && l.wall === to.wall && l.chute === to.chute
-      return { ...l, items: add ? [...rest, { ...it, id, wall: to!.wall, chute: to!.chute, failure: undefined }] : rest }
+    spots: p.spots.map((s) => {
+      const rest = s.items.filter((x) => x.id !== it.id)
+      return s.wall === wall && s.chute === chute ? { ...s, items: [...rest, it] } : { ...s, items: rest }
     }),
   }
 }
 
 export default function App() {
-  const [rate, setRate] = useState(0.25)
-  const [sc, setSc] = useState<Scenario>(() => build(0.25, SETTINGS))
+  const [opts, setOpts] = useState<Opts>(DEFAULTS)
+  const [sc, setSc] = useState<Scenario>(() => build(DEFAULTS))
   const [wallId, setWallId] = useState(1)
   const [order, setOrder] = useState<Order | null>(null)
   const [scanned, setScanned] = useState<string[]>([])
@@ -55,62 +41,54 @@ export default function App() {
       body: JSON.stringify({ kind, orderId: o.id, wall: o.wall, chute: o.chute, detail }),
     }).then(loadLeaks).catch(() => {})
 
+  const update = (patch: Partial<Opts>) => {
+    const next = { ...opts, ...patch }
+    setOpts(next); setSc(build(next)); setOrder(null); setResult('')
+  }
+
   const afeWalls = sc.walls.filter((w) => w.dept === 'AFE')
   const wallOrders = sc.orders.filter((o) => o.wall === wallId)
-  const here = order ? sc.locations.find((l) => l.wall === order.wall && l.chute === order.chute)?.items ?? [] : []
+  const here = order ? sc.spots.find((s) => s.wall === order.wall && s.chute === order.chute)?.items ?? [] : []
   const queue = here.filter((i) => !scanned.includes(i.id))
   const seen = here.filter((i) => scanned.includes(i.id))
-  const good = order
-    ? seen.filter((i) => i.orderId === order.id && !i.duplicateOf && order.items.some((x) => x.id === i.id))
-    : []
+  const good = order ? seen.filter((i) => i.orderId === order.id) : []
   const missing = order ? order.items.filter((i) => !good.some((g) => g.id === i.id)) : []
-
-  const newBatch = () => { setSc(build(rate, SETTINGS)); setOrder(null); setResult('') }
+  const aeBoxes = BOXES.filter((b) => b.dept === 'AFE')
 
   const open = (o: Order) => {
     setOrder(o); setScanned([]); setResult('')
-    if (isLeak(o)) {
-      setPkgId(selectPackage('AFE', o.items)?.id ?? '')
-      post(o, 'wrong_department', 'Smart Pack order at an AFE wall')
+    if (o.dept !== 'AFE') {
+      setPkgId(o.items.length > 2 ? 'AFE-M' : 'AFE-S')
+      post(o, 'overflow', 'Smart Pack order overflowed to an AFE wall')
     } else setPkgId(o.pkg)
   }
 
   // Simulate scan: scans the next physical item sitting in this chute.
   const scan = () => { if (queue.length) setScanned((s) => [...s, queue[0].id]) }
 
-  const fix = (it: Item, kind: string, text: string, to?: Spot) => {
+  const fix = (it: Item, kind: string, text: string, chute?: number) => {
     if (!order) return
-    setSc((p) => moveItem(p, it, to))
+    setSc((p) => moveItem(p, it, order.wall, chute))
     post(order, kind, `Fixed: ${text}`)
   }
 
   const problems: Problem[] = []
   if (order) {
-    for (const it of seen) {
-      if (it.duplicateOf) {
-        const t = `${it.id} was scanned twice.`
-        problems.push({ key: it.id, kind: 'duplicate_scan', text: t, fix: { label: 'Set duplicate aside', run: () => fix(it, 'duplicate_scan', t) } })
-      } else if (it.orderId !== order.id) {
-        const home = sc.orders.find((o) => o.id === it.orderId)
-        const t = `${it.id} belongs to another order.`
-        problems.push({
-          key: it.id, kind: 'mixed_order', text: t,
-          fix: home
-            ? { label: `Send to Wall ${home.wall}, Chute ${home.chute}`, run: () => fix(it, 'mixed_order', t, { wall: home.wall, chute: home.chute }) }
-            : { label: 'Set aside', run: () => fix(it, 'mixed_order', t) },
-        })
-      } else if (!order.items.some((x) => x.id === it.id)) {
-        const t = `${it.id} is not on this order.`
-        problems.push({ key: it.id, kind: 'extra_item', text: t, fix: { label: 'Set item aside', run: () => fix(it, 'extra_item', t) } })
-      }
+    for (const it of seen.filter((i) => i.orderId !== order.id)) {
+      const home = sc.orders.find((o) => o.id === it.orderId)
+      const t = `${it.sku} belongs in Chute ${home?.chute ?? '?'}, not here.`
+      problems.push({
+        key: it.id, kind: 'wrong_chute', text: t,
+        fix: home ? { label: `Move to Chute ${home.chute}`, run: () => fix(it, 'wrong_chute', t, home.chute) } : undefined,
+      })
     }
     if (!queue.length) {
       for (const m of missing) {
-        const loc = sc.locations.find((l) => l.items.some((x) => x.id === m.id))
-        const t = `${m.sku ?? m.id} is missing${loc ? `. It is in Wall ${loc.wall}, Chute ${loc.chute}` : ' and is not in any chute'}.`
+        const loc = sc.spots.find((s) => s.wall === order.wall && s.items.some((x) => x.id === m.id))
+        const t = `${m.sku} is missing${loc ? `. It is in Chute ${loc.chute}` : ' and is not on this wall'}.`
         problems.push({
           key: `miss-${m.id}`, kind: 'missing_item', text: t,
-          fix: loc ? { label: `Request from Wall ${loc.wall}, Chute ${loc.chute}`, run: () => fix(m, 'missing_item', t, { wall: order.wall, chute: order.chute }) } : undefined,
+          fix: loc ? { label: `Take from Chute ${loc.chute}`, run: () => fix(m, 'missing_item', t, order.chute) } : undefined,
         })
       }
     }
@@ -120,52 +98,79 @@ export default function App() {
     if (!order) return
     const box = BOXES.find((b) => b.id === pkgId)
     const actual = sum(good) + (box?.weight ?? 0) + DUNNAGE
-    const exp = calculateExpectedWeight(order.items, order.pkg)
-    const range = getWeightRange(exp, order.items.length)
-    const oldPasses = actual >= range.min && actual <= range.max
+    const exp = sum(order.items) + (BOXES.find((b) => b.id === order.pkg)?.weight ?? 0) + DUNNAGE
+    const passes = Math.abs(actual - exp) <= TOLERANCE
     problems.forEach((p) => post(order, p.kind, `Unresolved: ${p.text}`))
     setResult(
-      `Current system: expected ${exp} g (allowed ${range.min} to ${range.max}), actual ${actual} g. ` +
-        `${oldPasses ? 'Passes.' : 'Kicked out.'} With the fix: expected ${actual} g in ${pkgId}. Passes` +
-        `${missing.length ? ' (packed short, logged)' : ''}.`,
+      `Current system: expected ${exp} g, actual ${actual} g. ${passes ? 'Passes.' : 'Kicked out.'} ` +
+        `With the fix: expected ${actual} g in ${pkgId}. Passes${missing.length ? ' (packed short, logged)' : ''}.`,
     )
   }
 
-  const summary = useMemo(() => {
-    const m: Record<string, { batch: number; saved: number }> = {}
-    const bump = (k: string, f: 'batch' | 'saved') => { m[k] ??= { batch: 0, saved: 0 }; m[k][f]++ }
-    sc.orders.forEach((o) => o.failures.forEach((f) => bump(f, 'batch')))
-    leaks.forEach((l) => bump(l.kind, 'saved'))
-    return Object.entries(m).sort((a, b) => b[1].batch - a[1].batch)
-  }, [sc.orders, leaks])
+  const history = useMemo(() => {
+    const m: Record<string, number> = {}
+    leaks.forEach((l) => { m[l.kind] = (m[l.kind] ?? 0) + 1 })
+    return Object.entries(m).sort((a, b) => b[1] - a[1])
+  }, [leaks])
 
   const ready = !!order && queue.length === 0 && pkgId !== ''
-  const aeBoxes = BOXES.filter((b) => b.departments.includes('AFE'))
+  const depts: Dept[] = ['AFE', 'SMART_PACK']
 
   return (
     <main>
       <h1>AFE pack station</h1>
       <div className="bar">
         <label>
-          Wall{' '}
+          Smart Pack orders {opts.spOrders}{' '}
+          <input type="range" min={0} max={16} value={opts.spOrders} onChange={(e) => update({ spOrders: Number(e.target.value) })} />
+        </label>
+        <label>
+          Smart Pack walls open {opts.spWalls}{' '}
+          <input type="range" min={1} max={4} value={opts.spWalls} onChange={(e) => update({ spWalls: Number(e.target.value) })} />
+        </label>
+        <label>
+          Sorter mistakes {Math.round(opts.sorterErr * 100)}%{' '}
+          <input type="range" min={0} max={0.5} step={0.05} value={opts.sorterErr} onChange={(e) => update({ sorterErr: Number(e.target.value) })} />
+        </label>
+      </div>
+
+      <h2>Capacity this batch</h2>
+      <table>
+        <thead><tr><th>Department</th><th>Orders</th><th>Chutes open</th><th>Overflowed</th><th>No wall</th></tr></thead>
+        <tbody>
+          {depts.map((d) => (
+            <tr key={d}>
+              <td>{NAME[d]}</td><td>{sc.stats[d].orders}</td><td>{sc.stats[d].chutes}</td>
+              <td>{sc.stats[d].overflow}</td><td>{sc.stats[d].held}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {depts.map((d) => sc.stats[d].overflow > 0 && (
+        <p key={d} className="warn">
+          {NAME[d]} overflowed {sc.stats[d].overflow} orders onto the other department. Opening{' '}
+          {Math.ceil(sc.stats[d].overflow / CHUTES)} more {NAME[d]} wall(s) would stop it.
+        </p>
+      ))}
+      {depts.map((d) => sc.stats[d].held > 0 && (
+        <p key={`h${d}`} className="warn">{sc.stats[d].held} {NAME[d]} orders have no wall at all and are not being packed.</p>
+      ))}
+
+      <h2>Your wall</h2>
+      <div className="bar">
+        <label>
           <select value={wallId} onChange={(e) => { setWallId(Number(e.target.value)); setOrder(null) }}>
             {afeWalls.map((w) => <option key={w.id} value={w.id}>AFE wall {w.id}</option>)}
           </select>
         </label>
-        <label>
-          Misroute rate {Math.round(rate * 100)}%{' '}
-          <input type="range" min={0} max={1} step={0.05} value={rate} onChange={(e) => setRate(Number(e.target.value))} />
-        </label>
-        <button className="act alt" onClick={newBatch}>New batch</button>
       </div>
-
       <div className="grid">
         {wallOrders.map((o) => (
           <button key={o.id} className={`chute ${order?.id === o.id ? 'on' : ''}`} onClick={() => open(o)}>
             <strong>Chute {o.chute}</strong>
             <small>{o.id}</small>
             <small>{o.items.length} items expected</small>
-            {isLeak(o) && <span className="tag">Smart Pack</span>}
+            {o.dept !== 'AFE' && <span className="tag">Smart Pack</span>}
           </button>
         ))}
       </div>
@@ -177,9 +182,9 @@ export default function App() {
             <p>Scanned {good.length} of {order.items.length} items. {queue.length} left in the chute.</p>
             <button className="act" onClick={scan} disabled={!queue.length}>Simulate scan</button>
 
-            {isLeak(order) && (
+            {order.dept !== 'AFE' && (
               <>
-                <p className="warn">Smart Pack order at an AFE wall. Pack it here in AFE material.</p>
+                <p className="warn">Smart Pack order overflowed to this wall. Pack it here in AFE material.</p>
                 <p>
                   Package used:{' '}
                   {aeBoxes.map((b) => (
@@ -205,13 +210,11 @@ export default function App() {
         </>
       )}
 
-      <h2>Where the problems come from</h2>
+      <h2>Saved problems</h2>
       <table>
-        <thead><tr><th>Problem</th><th>This batch</th><th>Saved</th></tr></thead>
+        <thead><tr><th>Problem</th><th>Count</th></tr></thead>
         <tbody>
-          {summary.map(([k, v]) => (
-            <tr key={k}><td>{label(k)}</td><td>{v.batch}</td><td>{v.saved}</td></tr>
-          ))}
+          {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
         </tbody>
       </table>
     </main>
