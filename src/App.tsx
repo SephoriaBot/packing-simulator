@@ -7,6 +7,7 @@ type Problem = { key: string; kind: string; text: string; fix?: { label: string;
 const DEFAULTS: Opts = { afeOrders: 8, spOrders: 8, afeWalls: 3, spStations: 2, sorterErr: 0.15 }
 const NAME: Record<Dept, string> = { AFE: 'AFE', SMART_PACK: 'Smart Pack' }
 const sum = (xs: Item[]) => xs.reduce((a, i) => a + i.w, 0)
+const bagName = (id: string) => BOXES.find((b) => b.id === id)?.label ?? id
 const label = (k: string) => k.replace(/_/g, ' ')
 const PIC: Record<string, string> = { 'Phone case': '📱', Charger: '🔌', Mug: '☕', Notebook: '📓', Headphones: '🎧', 'Water bottle': '🥤', 'Desk lamp': '💡', Puzzle: '🧩' }
 
@@ -28,6 +29,7 @@ export default function App() {
   const [order, setOrder] = useState<Order | null>(null)
   const [scanned, setScanned] = useState<string[]>([])
   const [pkgId, setPkgId] = useState('')
+  const [dun, setDun] = useState(DUNNAGE)
   const [result, setResult] = useState('')
   const [leaks, setLeaks] = useState<Leak[]>([])
   const [theme, setTheme] = useState<'day' | 'night'>('day')
@@ -64,9 +66,9 @@ export default function App() {
   const aeBoxes = BOXES.filter((b) => b.dept === 'AFE')
 
   const open = (o: Order) => {
-    setOrder(o); setScanned([]); setResult('')
+    setOrder(o); setScanned([]); setResult(''); setDun(DUNNAGE)
     if (o.dept !== 'AFE') {
-      setPkgId(o.items.length > 2 ? 'AFE-M' : 'AFE-S')
+      setPkgId(o.items.length > 2 ? 'RUM-M' : 'RUM-S')
       post(o, 'overflow', 'Smart Pack order overflowed to an AFE wall')
     } else setPkgId(o.pkg)
   }
@@ -106,18 +108,40 @@ export default function App() {
     }
   }
 
+  // How far a package would put the weight from what the system expects.
+  const delta = (o: Order, id: string) => {
+    const w = BOXES.find((b) => b.id === id)?.weight ?? 0
+    const assigned = BOXES.find((b) => b.id === o.pkg)?.weight ?? 0
+    const d = sum(good) + w + dun - (sum(o.items) + assigned + DUNNAGE)
+    return `${d > 0 ? '+' : ''}${d} g`
+  }
+
+  // What packing at this station would weigh compared with what the system expects.
+  const equiv = (o: Order) => {
+    const w = BOXES.find((b) => b.id === pkgId)?.weight ?? 0
+    const items = sum(o.items)
+    const exp = items + (BOXES.find((b) => b.id === o.pkg)?.weight ?? 0) + DUNNAGE
+    const actual = items + w + dun
+    const lo = exp - TOLERANCE
+    const hi = exp + TOLERANCE
+    const off = actual < lo ? lo - actual : actual > hi ? actual - hi : 0
+    return { items, w, exp, actual, lo, hi, off, over: actual > hi, minD: Math.max(0, lo - items - w), maxD: hi - items - w }
+  }
+
   const finish = () => {
     if (!order) return
     const box = BOXES.find((b) => b.id === pkgId)
-    const actual = sum(good) + (box?.weight ?? 0) + DUNNAGE
+    const actual = sum(good) + (box?.weight ?? 0) + dun
     const exp = sum(order.items) + (BOXES.find((b) => b.id === order.pkg)?.weight ?? 0) + DUNNAGE
     const passes = Math.abs(actual - exp) <= TOLERANCE
     problems.forEach((p) => post(order, p.kind, `Unresolved: ${p.text}`))
-    setPacked((n) => n + good.length)
+    if (passes) setPacked((n) => n + good.length)
     setResult(
-      `Current system: expected ${exp} g, actual ${actual} g. ${passes ? 'Passes.' : 'Kicked out.'} ` +
-        `With the fix: expected ${actual} g in ${pkgId}. Passes${missing.length ? ' (packed short, logged)' : ''}.`,
+      `Expected ${exp} g (allowed ${exp - TOLERANCE} to ${exp + TOLERANCE}), actual ${actual} g. ` +
+        `${passes ? 'Passes.' : `Kicked out, ${Math.abs(actual - exp)} g ${actual > exp ? 'over' : 'under'}.`}` +
+        `${missing.length ? ' Packed short.' : ''}`,
     )
+    if (!passes) post(order, 'weight_kickout', `${actual} g vs expected ${exp} g in ${pkgId}`)
   }
 
   const history = useMemo(() => {
@@ -126,6 +150,7 @@ export default function App() {
     return Object.entries(m).sort((a, b) => b[1] - a[1])
   }, [leaks])
 
+  const eq = order ? equiv(order) : null
   const ready = !!order && queue.length === 0 && pkgId !== ''
   const depts: Dept[] = ['AFE', 'SMART_PACK']
   const lastId = scanned[scanned.length - 1]
@@ -172,16 +197,34 @@ export default function App() {
             <>
               <div className="big">{order.items.length} items</div>
               <div className="sub">Chute {order.chute}</div>
-              <div className="pkg">Package: {order.pkg}</div>
+              <div className="pkg">Package: {bagName(order.pkg)}</div>
 
               {order.dept !== 'AFE' && (
                 <div className="banner">
-                  <strong>Smart Pack order on an AFE wall.</strong> Pack it here in AFE material and pick what you used.
+                  <strong>Smart Pack order on an AFE wall.</strong> Pack it here in AFE material. The weight check does not change, so pick the package closest to the expected weight.
                   <div>
                     {aeBoxes.map((b) => (
-                      <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.id}</button>
+                      <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.label} ({delta(order, b.id)})</button>
                     ))}
                   </div>
+                  <div>
+                    Dunnage:{' '}
+                    {[['None', 0], ['Light', 8], ['Normal', DUNNAGE]].map(([n, g]) => (
+                      <button key={n} className={`act ${dun === g ? '' : 'alt'}`} onClick={() => setDun(g as number)}>{n} ({g} g)</button>
+                    ))}
+                  </div>
+                  {eq && (
+                    <p>
+                      Target weight: {eq.lo} to {eq.hi} g. The system expects {eq.exp} g for a {bagName(order.pkg).toLowerCase()}.<br />
+                      At your station: {eq.items} g items + {eq.w} g {bagName(pkgId).toLowerCase()} + {dun} g dunnage = {eq.actual} g.{' '}
+                      <strong className={eq.off ? 'warn' : 'ok'}>
+                        {eq.off ? `${eq.off} g ${eq.over ? 'over' : 'under'}, it will kick out.` : 'This will pass.'}
+                      </strong><br />
+                      {eq.maxD >= eq.minD && eq.maxD >= 0
+                        ? `Dunnage that fits with this bag: ${eq.minD} to ${eq.maxD} g.`
+                        : 'No dunnage amount fits with this bag. It is too heavy.'}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -200,7 +243,7 @@ export default function App() {
                 </div>
               ))}
               {queue.length === 0 && problems.length === 0 && <p className="ok">All items scanned. Ready to pack.</p>}
-              {result && <p className="ok">{result}</p>}
+              {result && <p className={result.includes('Kicked out') ? 'warn' : 'ok'}>{result}</p>}
             </>
           )}
         </section>
