@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { build, BOXES, CHUTES, DUNNAGE, TOLERANCE, type Scenario, type Order, type Item, type Opts, type Dept } from './sim'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
@@ -8,6 +8,7 @@ const DEFAULTS: Opts = { afeOrders: 8, spOrders: 8, afeWalls: 3, spWalls: 1, sor
 const NAME: Record<Dept, string> = { AFE: 'AFE', SMART_PACK: 'Smart Pack' }
 const sum = (xs: Item[]) => xs.reduce((a, i) => a + i.w, 0)
 const label = (k: string) => k.replace(/_/g, ' ')
+const PIC: Record<string, string> = { 'Phone case': '📱', Charger: '🔌', Mug: '☕', Notebook: '📓', Headphones: '🎧', 'Water bottle': '🥤', 'Desk lamp': '💡', Puzzle: '🧩' }
 
 // Moves an item to another chute on the same wall, or removes it if no chute is given.
 function moveItem(p: Scenario, it: Item, wall: number, chute?: number): Scenario {
@@ -29,6 +30,13 @@ export default function App() {
   const [pkgId, setPkgId] = useState('')
   const [result, setResult] = useState('')
   const [leaks, setLeaks] = useState<Leak[]>([])
+  const [theme, setTheme] = useState<'day' | 'night'>('day')
+  const [now, setNow] = useState(new Date())
+  const [packed, setPacked] = useState(0)
+  const startedAt = useRef<number | null>(null)
+
+  useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t) }, [])
 
   const loadLeaks = () =>
     fetch('/api/leaks').then((r) => r.json()).then((d) => setLeaks(Array.isArray(d) ? d : [])).catch(() => {})
@@ -64,7 +72,11 @@ export default function App() {
   }
 
   // Simulate scan: scans the next physical item sitting in this chute.
-  const scan = () => { if (queue.length) setScanned((s) => [...s, queue[0].id]) }
+  const scan = () => {
+    if (!queue.length) return
+    startedAt.current ??= Date.now()
+    setScanned((s) => [...s, queue[0].id])
+  }
 
   const fix = (it: Item, kind: string, text: string, chute?: number) => {
     if (!order) return
@@ -101,6 +113,7 @@ export default function App() {
     const exp = sum(order.items) + (BOXES.find((b) => b.id === order.pkg)?.weight ?? 0) + DUNNAGE
     const passes = Math.abs(actual - exp) <= TOLERANCE
     problems.forEach((p) => post(order, p.kind, `Unresolved: ${p.text}`))
+    setPacked((n) => n + good.length)
     setResult(
       `Current system: expected ${exp} g, actual ${actual} g. ${passes ? 'Passes.' : 'Kicked out.'} ` +
         `With the fix: expected ${actual} g in ${pkgId}. Passes${missing.length ? ' (packed short, logged)' : ''}.`,
@@ -115,11 +128,104 @@ export default function App() {
 
   const ready = !!order && queue.length === 0 && pkgId !== ''
   const depts: Dept[] = ['AFE', 'SMART_PACK']
+  const lastId = scanned[scanned.length - 1]
+  const centerItem = queue.length ? good.find((i) => i.id === lastId) : undefined
+  const done = good.filter((i) => i.id !== centerItem?.id)
+  const hours = startedAt.current ? (now.getTime() - startedAt.current) / 3600000 : 0
+  const rate = packed > 0 && hours > 0 ? Math.round(packed / hours) : null
 
   return (
-    <main>
-      <h1>AFE pack station</h1>
-      <div className="bar">
+    <div className="app">
+      <header className="top">
+        <span>Rate: {rate ?? '--'} items/hr</span>
+        <button onClick={() => setTheme(theme === 'day' ? 'night' : 'day')}>{theme === 'day' ? 'Night mode' : 'Day mode'}</button>
+      </header>
+
+      <div className="cols">
+        <aside className="side left">
+          <h3>Chute info</h3>
+          {order ? (
+            <>
+              <p className="kv"><small>Wall</small>AFE {order.wall}</p>
+              <p className="kv"><small>Chute</small>{order.chute}</p>
+              <p className="kv"><small>Order</small>{order.id}</p>
+              <p className="kv"><small>Scanned</small>{good.length} of {order.items.length}</p>
+            </>
+          ) : <p className="kv"><small>Pick a chute below</small></p>}
+          <h3>Wall</h3>
+          <select value={wallId} onChange={(e) => { setWallId(Number(e.target.value)); setOrder(null) }}>
+            {afeWalls.map((w) => <option key={w.id} value={w.id}>AFE wall {w.id}</option>)}
+          </select>
+          <h3 style={{ marginTop: 14 }}>Chutes</h3>
+          {wallOrders.map((o) => (
+            <button key={o.id} className={`chip ${order?.id === o.id ? 'on' : ''}`} onClick={() => open(o)}>
+              Chute {o.chute}: {o.items.length} items
+              {o.dept !== 'AFE' && <span className="tag">Smart Pack</span>}
+            </button>
+          ))}
+        </aside>
+
+        <section className="center">
+          {!order ? (
+            <p className="sub">Select a chute to start packing.</p>
+          ) : (
+            <>
+              <div className="big">{order.items.length} items</div>
+              <div className="sub">Chute {order.chute}</div>
+              <div className="pkg">Package: {order.pkg}</div>
+
+              {order.dept !== 'AFE' && (
+                <div className="banner">
+                  <strong>Smart Pack order on an AFE wall.</strong> Pack it here in AFE material and pick what you used.
+                  <div>
+                    {aeBoxes.map((b) => (
+                      <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.id}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {centerItem && (
+                <div className="tile">
+                  <span className="pic">{PIC[centerItem.sku] ?? '📦'}</span>
+                  <strong>{centerItem.sku}</strong>
+                  <small>Scanned</small>
+                </div>
+              )}
+
+              {problems.map((p) => (
+                <div key={p.key} className="banner">
+                  <div className="warn">{p.text}</div>
+                  {p.fix && <button className="act alt" onClick={p.fix.run}>{p.fix.label}</button>}
+                </div>
+              ))}
+              {queue.length === 0 && problems.length === 0 && <p className="ok">All items scanned. Ready to pack.</p>}
+              {result && <p className="ok">{result}</p>}
+            </>
+          )}
+        </section>
+
+        <aside className="side right">
+          <h3>Completed</h3>
+          {done.length === 0 && <p className="kv"><small>No items yet</small></p>}
+          {done.map((i) => (
+            <div key={i.id} className="row"><span className="pic">{PIC[i.sku] ?? '📦'}</span>{i.sku}</div>
+          ))}
+        </aside>
+      </div>
+
+      <footer className="bottom">
+        <span>{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+        <span>
+          <button className="act alt" onClick={scan} disabled={!order || !queue.length}>Simulate scan</button>
+          <button className="act" onClick={finish} disabled={!ready}>
+            {missing.length && !queue.length ? 'Pack short' : 'Complete pack'}
+          </button>
+        </span>
+      </footer>
+
+      <section className="sim">
+        <h2>Simulation controls</h2>
         <label>
           Smart Pack orders {opts.spOrders}{' '}
           <input type="range" min={0} max={16} value={opts.spOrders} onChange={(e) => update({ spOrders: Number(e.target.value) })} />
@@ -132,91 +238,37 @@ export default function App() {
           Sorter mistakes {Math.round(opts.sorterErr * 100)}%{' '}
           <input type="range" min={0} max={0.5} step={0.05} value={opts.sorterErr} onChange={(e) => update({ sorterErr: Number(e.target.value) })} />
         </label>
-      </div>
 
-      <h2>Capacity this batch</h2>
-      <table>
-        <thead><tr><th>Department</th><th>Orders</th><th>Chutes open</th><th>Overflowed</th><th>No wall</th></tr></thead>
-        <tbody>
-          {depts.map((d) => (
-            <tr key={d}>
-              <td>{NAME[d]}</td><td>{sc.stats[d].orders}</td><td>{sc.stats[d].chutes}</td>
-              <td>{sc.stats[d].overflow}</td><td>{sc.stats[d].held}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {depts.map((d) => sc.stats[d].overflow > 0 && (
-        <p key={d} className="warn">
-          {NAME[d]} overflowed {sc.stats[d].overflow} orders onto the other department. Opening{' '}
-          {Math.ceil(sc.stats[d].overflow / CHUTES)} more {NAME[d]} wall(s) would stop it.
-        </p>
-      ))}
-      {depts.map((d) => sc.stats[d].held > 0 && (
-        <p key={`h${d}`} className="warn">{sc.stats[d].held} {NAME[d]} orders have no wall at all and are not being packed.</p>
-      ))}
-
-      <h2>Your wall</h2>
-      <div className="bar">
-        <label>
-          <select value={wallId} onChange={(e) => { setWallId(Number(e.target.value)); setOrder(null) }}>
-            {afeWalls.map((w) => <option key={w.id} value={w.id}>AFE wall {w.id}</option>)}
-          </select>
-        </label>
-      </div>
-      <div className="grid">
-        {wallOrders.map((o) => (
-          <button key={o.id} className={`chute ${order?.id === o.id ? 'on' : ''}`} onClick={() => open(o)}>
-            <strong>Chute {o.chute}</strong>
-            <small>{o.id}</small>
-            <small>{o.items.length} items expected</small>
-            {o.dept !== 'AFE' && <span className="tag">Smart Pack</span>}
-          </button>
-        ))}
-      </div>
-
-      {order && (
-        <>
-          <h2>Packing {order.id}</h2>
-          <div className="panel">
-            <p>Scanned {good.length} of {order.items.length} items. {queue.length} left in the chute.</p>
-            <button className="act" onClick={scan} disabled={!queue.length}>Simulate scan</button>
-
-            {order.dept !== 'AFE' && (
-              <>
-                <p className="warn">Smart Pack order overflowed to this wall. Pack it here in AFE material.</p>
-                <p>
-                  Package used:{' '}
-                  {aeBoxes.map((b) => (
-                    <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.id}</button>
-                  ))}
-                </p>
-              </>
-            )}
-
-            {problems.map((p) => (
-              <div key={p.key}>
-                <p className="warn">{p.text}</p>
-                {p.fix && <button className="act alt" onClick={p.fix.run}>{p.fix.label}</button>}
-              </div>
+        <h2>Capacity this batch</h2>
+        <table>
+          <thead><tr><th>Department</th><th>Orders</th><th>Chutes open</th><th>Overflowed</th><th>No wall</th></tr></thead>
+          <tbody>
+            {depts.map((d) => (
+              <tr key={d}>
+                <td>{NAME[d]}</td><td>{sc.stats[d].orders}</td><td>{sc.stats[d].chutes}</td>
+                <td>{sc.stats[d].overflow}</td><td>{sc.stats[d].held}</td>
+              </tr>
             ))}
-            {queue.length === 0 && problems.length === 0 && <p className="ok">No problems. Ready to pack.</p>}
+          </tbody>
+        </table>
+        {depts.map((d) => sc.stats[d].overflow > 0 && (
+          <p key={d} className="warn">
+            {NAME[d]} overflowed {sc.stats[d].overflow} orders onto the other department. Opening{' '}
+            {Math.ceil(sc.stats[d].overflow / CHUTES)} more {NAME[d]} wall(s) would stop it.
+          </p>
+        ))}
+        {depts.map((d) => sc.stats[d].held > 0 && (
+          <p key={`h${d}`} className="warn">{sc.stats[d].held} {NAME[d]} orders have no wall at all and are not being packed.</p>
+        ))}
 
-            <button className="act" onClick={finish} disabled={!ready}>
-              {missing.length && !queue.length ? 'Pack short' : 'Complete pack'}
-            </button>
-            {result && <p className="ok">{result}</p>}
-          </div>
-        </>
-      )}
-
-      <h2>Saved problems</h2>
-      <table>
-        <thead><tr><th>Problem</th><th>Count</th></tr></thead>
-        <tbody>
-          {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
-        </tbody>
-      </table>
-    </main>
+        <h2>Saved problems</h2>
+        <table>
+          <thead><tr><th>Problem</th><th>Count</th></tr></thead>
+          <tbody>
+            {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
+          </tbody>
+        </table>
+      </section>
+    </div>
   )
 }
