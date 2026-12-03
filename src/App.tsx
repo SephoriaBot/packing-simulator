@@ -2,12 +2,16 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   build,
+  BOXES,
+  PRODUCTS,
   FAILURE_TYPES,
-  PKG,
-  type FailureType,
+  selectPackage,
+  calculateExpectedWeight,
+  getWeightRange,
   type Scenario,
   type Order,
   type Item,
+  type FailureType,
 } from './sim'
 
 type Leak = {
@@ -20,35 +24,43 @@ type Leak = {
   at: string
 }
 
-const FAILURE_ACTIONS: Record<FailureType, string> = {
-  item_misroute: 'Reroute misplaced items to the assigned chute.',
-  missing_item: 'Restore the missing item after locating it.',
-  extra_item: 'Remove unexpected items from the order.',
-  wrong_department: 'Divert the order to its correct department.',
-  wrong_package: 'Replace the package with the correct packaging.',
-  duplicate_scan: 'Remove the duplicate scan.',
-  weight_discrepancy: 'Reweigh and correct the item weight.',
-  mixed_order: 'Separate the foreign item from this order.',
-  wrong_wall: 'Transfer misplaced items to the assigned wall.',
+type Finding = {
+  id: string
+  title: string
+  detail: string
 }
 
-const ALL_FAILURES: FailureType[] = FAILURE_TYPES.map((f) => f.id)
+function fits(
+  item: { length: number; width: number; height: number },
+  container: { length: number; width: number; height: number },
+) {
+  const { length: l, width: w, height: h } = item
+
+  return [
+    [l, w, h],
+    [l, h, w],
+    [w, l, h],
+    [w, h, l],
+    [h, l, w],
+    [h, w, l],
+  ].some(
+    ([a, b, c]) =>
+      a <= container.length &&
+      b <= container.width &&
+      c <= container.height,
+  )
+}
 
 function App() {
   const [scenario, setScenario] = useState<Scenario>(() =>
     build(0.25, {
-      walls: 3,
+      walls: 4,
       chutesPerWall: 4,
-      enabledFailures: ALL_FAILURES,
+      enabledFailures: FAILURE_TYPES.map((f) => f.id),
     }),
   )
-  const [selectedWall, setSelectedWall] = useState(1)
-  const [selectedChute, setSelectedChute] = useState(1)
+
   const [selectedOrder, setSelectedOrder] = useState<string | null>(null)
-  const [scanned, setScanned] = useState<string[]>([])
-  const [resolved, setResolved] = useState<string[]>([])
-  const [held, setHeld] = useState<string[]>([])
-  const [completed, setCompleted] = useState<string[]>([])
   const [leaks, setLeaks] = useState<Leak[]>([])
   const [message, setMessage] = useState('')
   const [loading, setLoading] = useState(false)
@@ -56,7 +68,7 @@ function App() {
   const activeOrder =
     scenario.orders.find((order) => order.id === selectedOrder) ?? null
 
-  const routedItems = useMemo(() => {
+  const actualItems = useMemo(() => {
     if (!activeOrder) return []
 
     return scenario.locations.flatMap((location) =>
@@ -70,16 +82,170 @@ function App() {
     )
   }, [scenario, activeOrder])
 
-  const orderIssues = activeOrder?.failures ?? []
+  const findings = useMemo((): Finding[] => {
+    if (!activeOrder) return []
 
-  const unresolved = orderIssues.filter(
-    (kind) => !resolved.includes(`${activeOrder?.id}:${kind}`),
-  )
+    const results: Finding[] = []
+    const expectedIds = new Set(activeOrder.items.map((item) => item.id))
+    const actualIds = new Set(actualItems.map((item) => item.id))
 
-  const isHeld = activeOrder ? held.includes(activeOrder.id) : false
-  const isCompleted = activeOrder
-    ? completed.includes(activeOrder.id)
-    : false
+    if (activeOrder.dept !== activeOrder.expectedDept) {
+      results.push({
+        id: 'wrong_department',
+        title: 'Wrong department',
+        detail: `Expected ${activeOrder.expectedDept}; actual department is ${activeOrder.dept}.`,
+      })
+    }
+
+    const assignedWall = scenario.walls.find(
+      (wall) => wall.id === activeOrder.wall,
+    )
+
+    if (assignedWall?.dept !== activeOrder.dept) {
+      results.push({
+        id: 'wrong_wall',
+        title: 'Wall belongs to another department',
+        detail: `Order department: ${activeOrder.dept}. Wall ${activeOrder.wall} belongs to ${assignedWall?.dept ?? 'unknown'}.`,
+      })
+    }
+
+    const misplaced = actualItems.filter(
+      (item) =>
+        item.actualWall !== activeOrder.wall ||
+        item.actualChute !== activeOrder.chute,
+    )
+
+    if (misplaced.length > 0) {
+      results.push({
+        id: 'item_misroute',
+        title: 'Items in the wrong chute or wall',
+        detail: `${misplaced.length} item(s) are not at the order's assigned wall and chute.`,
+      })
+    }
+
+    const missing = activeOrder.items.filter(
+      (item) => !actualIds.has(item.id),
+    )
+
+    if (missing.length > 0) {
+      results.push({
+        id: 'missing_item',
+        title: 'Missing items',
+        detail: `Missing ${missing.map((item) => item.sku ?? item.id).join(', ')}.`,
+      })
+    }
+
+    const extra = actualItems.filter(
+      (item) => !expectedIds.has(item.id) && !item.duplicateOf,
+    )
+
+    if (extra.length > 0) {
+      results.push({
+        id: 'extra_item',
+        title: 'Unexpected items',
+        detail: `${extra.length} unexpected item(s) found in the shipment.`,
+      })
+    }
+
+    const duplicates = actualItems.filter((item) => item.duplicateOf)
+
+    if (duplicates.length > 0) {
+      results.push({
+        id: 'duplicate_scan',
+        title: 'Duplicate items',
+        detail: `${duplicates.length} duplicate item(s) found.`,
+      })
+    }
+
+    const mixed = actualItems.filter(
+      (item) => item.failure === 'mixed_order' || item.orderId !== activeOrder.id,
+    )
+
+    if (mixed.length > 0) {
+      results.push({
+        id: 'mixed_order',
+        title: 'Mixed order',
+        detail: `${mixed.length} item(s) from another order found in this shipment.`,
+      })
+    }
+
+    const correctPackage = selectPackage(
+      activeOrder.expectedDept ?? activeOrder.dept,
+      activeOrder.items,
+    )
+
+    if (correctPackage && activeOrder.pkg !== correctPackage.id) {
+      results.push({
+        id: 'wrong_package',
+        title: 'Incorrect package selection',
+        detail: `Expected ${correctPackage.id}; actual package is ${activeOrder.pkg}.`,
+      })
+    }
+
+    const expectedWeight = calculateExpectedWeight(
+      activeOrder.items,
+      activeOrder.pkg,
+    )
+
+    const weightRange = getWeightRange(
+      expectedWeight,
+      activeOrder.items.length,
+    )
+
+    const actualWeight =
+      actualItems.reduce((total, item) => total + item.w, 0) +
+      (BOXES.find((box) => box.id === activeOrder.pkg)?.weight ?? 0) +
+      15
+
+    if (
+      actualWeight < weightRange.min ||
+      actualWeight > weightRange.max
+    ) {
+      results.push({
+        id: 'weight_discrepancy',
+        title: 'Weight outside acceptable range',
+        detail: `Expected ${expectedWeight}g. Actual ${actualWeight}g. Allowed ${weightRange.min}–${weightRange.max}g.`,
+      })
+    }
+
+    const packageData = BOXES.find(
+      (box) => box.id === activeOrder.pkg,
+    )
+
+    if (
+      packageData &&
+      !fits(
+        activeOrder.packageDimensions ?? packageData.dimensions,
+        packageData.dimensions,
+      )
+    ) {
+      results.push({
+        id: 'wrong_package_fit',
+        title: 'Package dimensions do not fit',
+        detail: 'The calculated shipment dimensions exceed the selected package.',
+      })
+    }
+
+    const chute = scenario.locations.find(
+      (location) =>
+        location.wall === activeOrder.wall &&
+        location.chute === activeOrder.chute,
+    )
+
+    if (
+      chute?.dimensions &&
+      packageData &&
+      !fits(packageData.dimensions, chute.dimensions)
+    ) {
+      results.push({
+        id: 'chute_capacity',
+        title: 'Shipment exceeds chute capacity',
+        detail: `Package ${activeOrder.pkg} does not fit the assigned chute dimensions.`,
+      })
+    }
+
+    return results
+  }, [activeOrder, actualItems, scenario])
 
   const loadLeaks = async () => {
     try {
@@ -96,286 +262,63 @@ function App() {
     void loadLeaks()
   }, [])
 
-  const saveIncident = async (
-    kind: string,
-    order: Order,
-    detail: string,
-  ) => {
-    const response = await fetch('/api/leaks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kind,
-        orderId: order.id,
-        wall: order.wall,
-        chute: order.chute,
-        detail,
-      }),
-    })
-
-    if (!response.ok) throw new Error('Could not save incident.')
-  }
-
   const generateBatch = () => {
     setScenario(
       build(0.25, {
-        walls: 3,
+        walls: 4,
         chutesPerWall: 4,
-        enabledFailures: ALL_FAILURES,
+        enabledFailures: FAILURE_TYPES.map((f) => f.id),
       }),
     )
-    setSelectedWall(1)
-    setSelectedChute(1)
     setSelectedOrder(null)
-    setScanned([])
-    setResolved([])
-    setHeld([])
-    setCompleted([])
-    setMessage('New batch generated.')
+    setMessage('New test batch generated.')
   }
 
-  const selectOrder = (order: Order) => {
-    setSelectedOrder(order.id)
-    setScanned([])
-    setMessage('')
-  }
-
-  const scanItem = (item: Item) => {
-    if (!activeOrder || isHeld || isCompleted) return
-
-    if (scanned.includes(item.id)) {
-      setMessage('Duplicate scan rejected.')
-      return
-    }
-
-    setScanned((previous) => [...previous, item.id])
-    setMessage(`Item ${item.id} scanned.`)
-  }
-
-  const resolveIssue = async (kind: FailureType) => {
-    if (!activeOrder) return
-
-    const order = activeOrder
-    const key = `${order.id}:${kind}`
-
-    if (resolved.includes(key)) return
-
-    setHeld((previous) =>
-      previous.includes(order.id) ? previous : [...previous, order.id],
-    )
-
-    try {
-      setScenario((previous) => {
-        const next = {
-          ...previous,
-          orders: previous.orders.map((o) => ({ ...o, items: [...o.items], failures: [...o.failures] })),
-          locations: previous.locations.map((location) => ({
-            ...location,
-            items: [...location.items],
-          })),
-          walls: previous.walls.map((wall) => ({
-            ...wall,
-            chutes: wall.chutes.map((chute) => ({
-              ...chute,
-              items: [...chute.items],
-            })),
-          })),
-          chutes: previous.chutes.map((chute) => [...chute]),
-        }
-
-        const currentOrder = next.orders.find((o) => o.id === order.id)!
-        const expectedIds = new Set(currentOrder.items.map((item) => item.id))
-
-        const removeFromLocations = (predicate: (item: Item) => boolean) => {
-          next.locations.forEach((location) => {
-            location.items = location.items.filter((item) => !predicate(item))
-          })
-        }
-
-        const addToAssignedChute = (item: Item) => {
-          const destination = next.locations.find(
-            (location) =>
-              location.wall === currentOrder.wall &&
-              location.chute === currentOrder.chute,
-          )
-          destination?.items.push({
-            ...item,
-            wall: currentOrder.wall,
-            chute: currentOrder.chute,
-          })
-        }
-
-        if (kind === 'item_misroute' || kind === 'wrong_wall') {
-          const misplaced = next.locations.flatMap((location) =>
-            location.items
-              .filter(
-                (item) =>
-                  item.orderId === order.id &&
-                  expectedIds.has(item.id) &&
-                  (location.wall !== order.wall ||
-                    location.chute !== order.chute),
-              )
-              .map((item) => ({ ...item })),
-          )
-
-          removeFromLocations(
-            (item) =>
-              item.orderId === order.id &&
-              expectedIds.has(item.id),
-          )
-
-          next.locations.forEach((location) => {
-            location.items = location.items.filter(
-              (item) => item.orderId !== order.id || !expectedIds.has(item.id),
-            )
-          })
-
-          misplaced.forEach(addToAssignedChute)
-        }
-
-        if (kind === 'missing_item') {
-          const present = new Set(
-            next.locations.flatMap((location) =>
-              location.items
-                .filter((item) => item.orderId === order.id)
-                .map((item) => item.id),
-            ),
-          )
-
-          currentOrder.items
-            .filter((item) => !present.has(item.id))
-            .forEach(addToAssignedChute)
-        }
-
-        if (kind === 'extra_item') {
-          removeFromLocations(
-            (item) =>
-              item.orderId === order.id && !expectedIds.has(item.id),
-          )
-        }
-
-        if (kind === 'duplicate_scan') {
-          removeFromLocations(
-            (item) =>
-              item.orderId === order.id && Boolean(item.duplicateOf),
-          )
-        }
-
-        if (kind === 'weight_discrepancy') {
-          const expectedWeights = new Map(
-            currentOrder.items.map((item) => [item.id, item.w]),
-          )
-
-          next.locations.forEach((location) => {
-            location.items = location.items.map((item) =>
-              item.orderId === order.id && expectedWeights.has(item.id)
-                ? { ...item, w: expectedWeights.get(item.id)! }
-                : item,
-            )
-          })
-        }
-
-        if (kind === 'mixed_order') {
-          removeFromLocations(
-            (item) => item.failure === 'mixed_order',
-          )
-        }
-
-        if (kind === 'wrong_package') {
-          currentOrder.pkg =
-            currentOrder.dept === 'SMART_PACK'
-              ? 'SP-POLY'
-              : currentOrder.items.length > 2
-                ? 'AFE-M'
-                : 'AFE-S'
-        }
-
-        if (kind === 'wrong_department') {
-          currentOrder.dept = 'SMART_PACK'
-        }
-
-        currentOrder.failures = currentOrder.failures.filter(
-          (failure) => failure !== kind,
-        )
-
-        next.locations.forEach((location) => {
-          location.items = location.items.map((item) => ({
-            ...item,
-            wall: location.wall,
-            chute: location.chute,
-          }))
-        })
-
-        next.chutes = next.locations.map((location) => location.items)
-
-        next.walls.forEach((wall) => {
-          wall.chutes = next.locations.filter(
-            (location) => location.wall === wall.id,
-          )
-        })
-
-        return next
-      })
-
-      await saveIncident(
-        `resolved_${kind}`,
-        order,
-        `Corrective action completed: ${FAILURE_ACTIONS[kind]}`,
-      )
-
-      setResolved((previous) => [...previous, key])
-      setMessage(`Resolved: ${kind.replaceAll('_', ' ')}.`)
-      await loadLeaks()
-    } catch {
-      setMessage('Could not record the corrective action. Please retry.')
-    }
-  }
-
-  const releaseOrder = () => {
-    if (!activeOrder) return
-
-    const remaining = activeOrder.failures.filter(
-      (kind) => !resolved.includes(`${activeOrder.id}:${kind}`),
-    )
-
-    if (remaining.length) {
-      setMessage('Order cannot be released. Resolve all issues first.')
-      return
-    }
-
-    setHeld((previous) => previous.filter((id) => id !== activeOrder.id))
-    setMessage('Order released for packing.')
-  }
-
-  const finishOrder = async () => {
-    if (!activeOrder) return
-
-    if (isHeld || unresolved.length) {
-      setMessage('Order is on hold. Resolve all issues before completion.')
-      return
-    }
-
-    if (scanned.length < routedItems.length) {
-      setMessage('Scan every routed item before completing this order.')
-      return
-    }
+  const recordFindings = async () => {
+    if (!activeOrder || findings.length === 0) return
 
     setLoading(true)
+    setMessage('')
+
     try {
-      await saveIncident(
-        'order_completed',
-        activeOrder,
-        'Order passed checks and was completed.',
-      )
-      setCompleted((previous) => [...previous, activeOrder.id])
-      setMessage('Order completed successfully.')
+      for (const finding of findings) {
+        const response = await fetch('/api/leaks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: finding.id,
+            orderId: activeOrder.id,
+            wall: activeOrder.wall,
+            chute: activeOrder.chute,
+            detail: finding.detail,
+          }),
+        })
+
+        if (!response.ok) throw new Error()
+      }
+
+      setMessage('Findings saved to incident history.')
       await loadLeaks()
     } catch {
-      setMessage('Could not record order completion.')
+      setMessage('Could not save all findings.')
     } finally {
       setLoading(false)
     }
   }
+
+  const expectedWeight = activeOrder
+    ? calculateExpectedWeight(activeOrder.items, activeOrder.pkg)
+    : 0
+
+  const weightRange = activeOrder
+    ? getWeightRange(expectedWeight, activeOrder.items.length)
+    : { min: 0, max: 0 }
+
+  const actualWeight = activeOrder
+    ? actualItems.reduce((total, item) => total + item.w, 0) +
+      (BOXES.find((box) => box.id === activeOrder.pkg)?.weight ?? 0) +
+      15
+    : 0
 
   return (
     <main style={{
@@ -391,192 +334,213 @@ function App() {
         .selected { background:#075985; border-color:#38bdf8; }
         .muted { color:#94a3b8; font-size:13px; }
         .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
-        .issue { padding:12px; margin:8px 0; border:1px solid #92400e; border-radius:8px; background:#422006; }
-        button:disabled { opacity:.45; cursor:not-allowed; }
+        .finding { padding:12px; margin:8px 0; border:1px solid #92400e; border-radius:8px; background:#422006; }
+        .good { padding:12px; margin:8px 0; border:1px solid #166534; border-radius:8px; background:#052e16; }
         table { width:100%; border-collapse:collapse; text-align:left; }
         th,td { padding:9px; border-bottom:1px solid #334155; }
+        button:disabled { opacity:.45; cursor:not-allowed; }
       `}</style>
 
-      <h1>AFE Packing Simulator</h1>
-      <p className="muted">Multi-wall packing and corrective-action training</p>
+      <h1>Packing System Debugger</h1>
+      <p className="muted">
+        Reproduce packing, weight, department, wall, and chute errors.
+      </p>
 
       <section className="panel">
-        <h2>Simulation controls</h2>
+        <h2>Test controls</h2>
         <p className="muted">
-          {scenario.walls.length} walls · {scenario.locations.length} chutes
+          {scenario.orders.length} orders · {scenario.walls.length} walls · {scenario.locations.length} chutes
         </p>
         <button className="btn selected" onClick={generateBatch}>
-          Generate new batch
+          Generate new test batch
         </button>
       </section>
 
       <section className="panel">
-        <h2>Walls</h2>
-        {scenario.walls.map((wall) => (
-          <button
-            key={wall.id}
-            className={`btn ${selectedWall === wall.id ? 'selected' : ''}`}
-            onClick={() => {
-              setSelectedWall(wall.id)
-              setSelectedChute(1)
-              setSelectedOrder(null)
-            }}
-          >
-            Wall {wall.id}
-          </button>
-        ))}
-      </section>
-
-      <section className="panel">
-        <h2>Wall {selectedWall} — Chutes</h2>
+        <h2>Orders</h2>
         <div className="grid">
-          {scenario.locations
-            .filter((location) => location.wall === selectedWall)
-            .map((location) => (
-              <button
-                key={`${location.wall}-${location.chute}`}
-                className={`btn ${selectedChute === location.chute ? 'selected' : ''}`}
-                onClick={() => {
-                  setSelectedChute(location.chute)
-                  setSelectedOrder(null)
-                }}
-              >
-                Chute {location.chute}
-                <br />
-                <small>{location.items.length} items</small>
-              </button>
-            ))}
-        </div>
-      </section>
-
-      <section className="panel">
-        <h2>Orders — Wall {selectedWall}, Chute {selectedChute}</h2>
-        {scenario.orders
-          .filter(
-            (order) =>
-              order.wall === selectedWall &&
-              order.chute === selectedChute,
-          )
-          .map((order) => (
+          {scenario.orders.map((order) => (
             <button
               key={order.id}
               className={`btn ${selectedOrder === order.id ? 'selected' : ''}`}
-              onClick={() => selectOrder(order)}
+              onClick={() => {
+                setSelectedOrder(order.id)
+                setMessage('')
+              }}
             >
               {order.id}
-              {held.includes(order.id) ? ' · HOLD' : ''}
-              {completed.includes(order.id) ? ' · DONE' : ''}
+              <br />
+              <small>
+                {order.dept} · Wall {order.wall} · Chute {order.chute}
+              </small>
             </button>
           ))}
+        </div>
       </section>
 
       {activeOrder && (
-        <section className="panel">
-          <h2>Order {activeOrder.id}</h2>
-          <p>Department: {activeOrder.dept}</p>
-          <p>Package: {activeOrder.pkg}</p>
-          <p>Assigned wall: {activeOrder.wall} · Chute: {activeOrder.chute}</p>
-          <p>Expected items: {activeOrder.items.length}</p>
-
-          {isHeld && <h3 style={{ color: '#fbbf24' }}>ORDER ON HOLD</h3>}
-          {isCompleted && <h3 style={{ color: '#86efac' }}>ORDER COMPLETED</h3>}
-
-          {orderIssues.length > 0 && (
-            <>
-              <h3>Detected issues</h3>
-              {orderIssues.map((kind) => {
-                const done = resolved.includes(`${activeOrder.id}:${kind}`)
-                const description =
-                  FAILURE_TYPES.find((failure) => failure.id === kind)?.description
-
-                return (
-                  <div className="issue" key={kind}>
-                    <strong>{kind.replaceAll('_', ' ').toUpperCase()}</strong>
-                    <p>{description}</p>
-                    <p className="muted">{FAILURE_ACTIONS[kind]}</p>
-                    {done ? (
-                      <strong style={{ color: '#86efac' }}>RESOLVED</strong>
-                    ) : (
-                      <button
-                        className="btn"
-                        disabled={isCompleted}
-                        onClick={() => resolveIssue(kind)}
-                      >
-                        Perform corrective action
-                      </button>
-                    )}
-                  </div>
-                )
-              })}
-            </>
-          )}
-
-          <h3>Items in this order</h3>
-          {routedItems.map((item) => (
-            <div key={item.id} style={{ borderTop: '1px solid #334155', padding: 10 }}>
-              <strong>{item.id}</strong>
-              <p className="muted">
-                {item.w}g · Wall {item.actualWall}, Chute {item.actualChute}
-              </p>
-              <button
-                className="btn"
-                disabled={isHeld || isCompleted || scanned.includes(item.id)}
-                onClick={() => scanItem(item)}
-              >
-                {scanned.includes(item.id) ? 'Scanned' : 'Scan item'}
-              </button>
+        <>
+          <section className="panel">
+            <h2>Order overview: {activeOrder.id}</h2>
+            <div className="grid">
+              <div>
+                <p className="muted">Expected department</p>
+                <strong>{activeOrder.expectedDept}</strong>
+              </div>
+              <div>
+                <p className="muted">Actual department</p>
+                <strong>{activeOrder.dept}</strong>
+              </div>
+              <div>
+                <p className="muted">Assigned wall</p>
+                <strong>{activeOrder.wall}</strong>
+              </div>
+              <div>
+                <p className="muted">Assigned chute</p>
+                <strong>{activeOrder.chute}</strong>
+              </div>
+              <div>
+                <p className="muted">Selected package</p>
+                <strong>{activeOrder.pkg}</strong>
+              </div>
+              <div>
+                <p className="muted">Expected item count</p>
+                <strong>{activeOrder.items.length}</strong>
+              </div>
             </div>
-          ))}
+          </section>
 
-          <p className="muted">
-            Scanned {scanned.length} of {routedItems.length} routed items
-          </p>
+          <section className="panel">
+            <h2>Packing calculation</h2>
+            <p>Selected package: <strong>{activeOrder.pkg}</strong></p>
+            <p>Package weight: {BOXES.find((box) => box.id === activeOrder.pkg)?.weight ?? 'Unknown'}g</p>
+            <p>Dunnage weight: 15g (sample value)</p>
+            <p>Expected total: <strong>{expectedWeight}g</strong></p>
+            <p>Actual simulated total: <strong>{actualWeight}g</strong></p>
+            <p>Acceptable range: {weightRange.min}g – {weightRange.max}g</p>
+            <p>
+              Weight result:{' '}
+              <strong style={{
+                color: actualWeight >= weightRange.min && actualWeight <= weightRange.max
+                  ? '#86efac'
+                  : '#fca5a5',
+              }}>
+                {actualWeight >= weightRange.min && actualWeight <= weightRange.max
+                  ? 'PASS'
+                  : 'KICKOUT'}
+              </strong>
+            </p>
+          </section>
 
-          {isHeld && !isCompleted && (
+          <section className="panel">
+            <h2>Expected products</h2>
+            <div style={{ overflowX: 'auto' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>SKU</th>
+                    <th>Product</th>
+                    <th>Weight</th>
+                    <th>Dimensions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeOrder.items.map((item) => {
+                    const product = PRODUCTS.find((p) => p.sku === item.sku)
+                    return (
+                      <tr key={item.id}>
+                        <td>{item.sku}</td>
+                        <td>{product?.name ?? 'Unknown product'}</td>
+                        <td>{item.w}g</td>
+                        <td>
+                          {item.dimensions
+                            ? `${item.dimensions.length} × ${item.dimensions.width} × ${item.dimensions.height}`
+                            : 'Unknown'}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="panel">
+            <h2>Actual shipment contents</h2>
+            {actualItems.length === 0 ? (
+              <p className="muted">No items reached a chute.</p>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Item</th>
+                      <th>SKU</th>
+                      <th>Weight</th>
+                      <th>Actual wall</th>
+                      <th>Actual chute</th>
+                      <th>Flag</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {actualItems.map((item) => (
+                      <tr key={`${item.id}-${item.actualWall}-${item.actualChute}`}>
+                        <td>{item.id}</td>
+                        <td>{item.sku ?? 'Unknown'}</td>
+                        <td>{item.w}g</td>
+                        <td>{item.actualWall}</td>
+                        <td>{item.actualChute}</td>
+                        <td>{item.failure ?? (item.duplicateOf ? 'duplicate' : '—')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="panel">
+            <h2>Detected problems</h2>
+            {findings.length === 0 ? (
+              <div className="good">
+                No problems detected by the current test rules.
+              </div>
+            ) : (
+              findings.map((finding) => (
+                <div className="finding" key={finding.id}>
+                  <strong>{finding.title}</strong>
+                  <p>{finding.detail}</p>
+                  <small className="muted">Test flag: {finding.id}</small>
+                </div>
+              ))
+            )}
+
             <button
               className="btn selected"
-              disabled={unresolved.length > 0}
-              onClick={releaseOrder}
+              disabled={loading || findings.length === 0}
+              onClick={recordFindings}
             >
-              Release order
+              {loading ? 'Saving...' : 'Record findings'}
             </button>
-          )}
-
-          {!isHeld && !isCompleted && (
-            <button
-              className="btn"
-              onClick={() => {
-                setHeld((previous) => [...previous, activeOrder.id])
-                setMessage('Order placed on hold.')
-              }}
-            >
-              Place order on hold
-            </button>
-          )}
-
-          <button
-            className="btn selected"
-            disabled={loading || isHeld || isCompleted || unresolved.length > 0}
-            onClick={finishOrder}
-          >
-            {loading ? 'Checking...' : 'Complete order'}
-          </button>
-        </section>
+          </section>
+        </>
       )}
 
-      {message && <section className="panel" role="status">{message}</section>}
+      {message && (
+        <section className="panel" role="status">{message}</section>
+      )}
 
       <section className="panel">
-        <h2>Incident and action history</h2>
+        <h2>Saved incident history</h2>
         <button className="btn" onClick={loadLeaks}>Refresh history</button>
         {leaks.length === 0 ? (
-          <p className="muted">No records yet.</p>
+          <p className="muted">No saved findings yet.</p>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table>
               <thead>
                 <tr>
-                  <th>Event</th>
+                  <th>Finding</th>
                   <th>Order</th>
                   <th>Wall</th>
                   <th>Chute</th>
