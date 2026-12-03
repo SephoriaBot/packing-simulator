@@ -279,8 +279,7 @@ function App() {
       <section style={styles.panel}>
         <h2>Simulation controls</h2>
         <p style={styles.muted}>
-          {scenario.walls.length} walls ·{' '}
-          scenario.locations.length} chutes
+         {scenario.walls.length} walls · {scenario.locations.length} chutes
         </p>
         <button style={styles.activeButton} onClick={generateBatch}>
           Generate new batch
