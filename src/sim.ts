@@ -105,7 +105,7 @@ export const FAILURE_TYPES: {
   {
     id: 'weight_discrepancy',
     label: 'Weight discrepancy',
-    description: 'An item's recorded weight is inaccurate.',
+    description: "An item's recorded weight is inaccurate.",
   },
   {
     id: 'mixed_order',
