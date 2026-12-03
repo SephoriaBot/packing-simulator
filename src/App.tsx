@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { build, BOXES, CHUTES, DUNNAGE, TOLERANCE, type Scenario, type Order, type Item, type Opts, type Dept } from './sim'
+import { build, BOXES, CHUTES, TOTE_SLOTS, DUNNAGE, TOLERANCE, type Scenario, type Order, type Item, type Opts, type Dept } from './sim'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
 
-const DEFAULTS: Opts = { afeOrders: 8, spOrders: 8, afeWalls: 3, spWalls: 1, sorterErr: 0.15 }
+const DEFAULTS: Opts = { afeOrders: 8, spOrders: 8, afeWalls: 3, spStations: 2, sorterErr: 0.15 }
 const NAME: Record<Dept, string> = { AFE: 'AFE', SMART_PACK: 'Smart Pack' }
 const sum = (xs: Item[]) => xs.reduce((a, i) => a + i.w, 0)
 const label = (k: string) => k.replace(/_/g, ' ')
@@ -231,8 +231,8 @@ export default function App() {
           <input type="range" min={0} max={16} value={opts.spOrders} onChange={(e) => update({ spOrders: Number(e.target.value) })} />
         </label>
         <label>
-          Smart Pack walls open {opts.spWalls}{' '}
-          <input type="range" min={1} max={4} value={opts.spWalls} onChange={(e) => update({ spWalls: Number(e.target.value) })} />
+          Smart Pack stations open {opts.spStations}{' '}
+          <input type="range" min={1} max={6} value={opts.spStations} onChange={(e) => update({ spStations: Number(e.target.value) })} />
         </label>
         <label>
           Sorter mistakes {Math.round(opts.sorterErr * 100)}%{' '}
@@ -241,22 +241,29 @@ export default function App() {
 
         <h2>Capacity this batch</h2>
         <table>
-          <thead><tr><th>Department</th><th>Orders</th><th>Chutes open</th><th>Overflowed</th><th>No wall</th></tr></thead>
+          <thead><tr><th>Department</th><th>Orders</th><th>Capacity</th><th>Overflowed</th><th>No wall</th></tr></thead>
           <tbody>
             {depts.map((d) => (
               <tr key={d}>
-                <td>{NAME[d]}</td><td>{sc.stats[d].orders}</td><td>{sc.stats[d].chutes}</td>
+                <td>{NAME[d]}</td><td>{sc.stats[d].orders}</td><td>{sc.stats[d].capacity}</td>
                 <td>{sc.stats[d].overflow}</td><td>{sc.stats[d].held}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {depts.map((d) => sc.stats[d].overflow > 0 && (
-          <p key={d} className="warn">
-            {NAME[d]} overflowed {sc.stats[d].overflow} orders onto the other department. Opening{' '}
-            {Math.ceil(sc.stats[d].overflow / CHUTES)} more {NAME[d]} wall(s) would stop it.
+        {sc.stats.SMART_PACK.overflow > 0 && (
+          <p className="warn">
+            Smart Pack stations were full for {sc.stats.SMART_PACK.overflow} orders, so they were sent to wall
+            departments. Each station holds {TOTE_SLOTS} orders, so {Math.ceil(sc.stats.SMART_PACK.overflow / TOTE_SLOTS)} more
+            station(s) would stop it.
           </p>
-        ))}
+        )}
+        {sc.stats.AFE.overflow > 0 && (
+          <p className="warn">
+            AFE walls were full for {sc.stats.AFE.overflow} orders, which spilled to other wall departments.
+            Opening {Math.ceil(sc.stats.AFE.overflow / CHUTES)} more AFE wall(s) would stop it.
+          </p>
+        )}
         {depts.map((d) => sc.stats[d].held > 0 && (
           <p key={`h${d}`} className="warn">{sc.stats[d].held} {NAME[d]} orders have no wall at all and are not being packed.</p>
         ))}
