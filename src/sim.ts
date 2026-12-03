@@ -16,6 +16,10 @@ export type Item = {
   id: string
   orderId: string
   w: number
+  wall?: number
+  chute?: number
+  failure?: FailureType
+  duplicateOf?: string
 }
 
 export type Order = {
@@ -23,23 +27,34 @@ export type Order = {
   dept: Dept
   pkg: string
   chute: number
+  wall: number
   items: Item[]
-  wall?: number
-  failures?: FailureType[]
+  failures: FailureType[]
+}
+
+export type Chute = {
+  wall: number
+  chute: number
+  items: Item[]
+}
+
+export type Wall = {
+  id: number
+  chutes: Chute[]
 }
 
 export type Scenario = {
   orders: Order[]
   chutes: Item[][]
+  locations: Chute[]
+  walls: Wall[]
 }
 
 export type SimulationSettings = {
-  rate: number
-  walls: number
-  chutesPerWall: number
-  minItems: number
-  maxItems: number
-  enabledFailures: FailureType[]
+  walls?: number
+  chutesPerWall?: number
+  failures?: FailureType[]
+  enabledFailures?: FailureType[]
 }
 
 export const WALL = 1
@@ -60,27 +75,27 @@ export const FAILURE_TYPES: {
   {
     id: 'item_misroute',
     label: 'Item misroute',
-    description: 'An item arrives in the wrong chute.',
+    description: 'An item is sent to the wrong chute.',
   },
   {
     id: 'missing_item',
     label: 'Missing item',
-    description: 'An expected item never arrives.',
+    description: 'An expected item never reaches its chute.',
   },
   {
     id: 'extra_item',
     label: 'Extra item',
-    description: 'An unexpected item arrives in the chute.',
+    description: 'An unexpected item appears in an order.',
   },
   {
     id: 'wrong_department',
     label: 'Wrong department',
-    description: 'A non-AFE order arrives at an AFE station.',
+    description: 'A package from another department enters AFE.',
   },
   {
     id: 'wrong_package',
-    label: 'Wrong package',
-    description: 'An incorrect package type is used.',
+    label: 'Wrong packaging',
+    description: 'An order receives the incorrect package type.',
   },
   {
     id: 'duplicate_scan',
@@ -90,157 +105,215 @@ export const FAILURE_TYPES: {
   {
     id: 'weight_discrepancy',
     label: 'Weight discrepancy',
-    description: 'Package weight differs from expected weight.',
+    description: 'An item's recorded weight is inaccurate.',
   },
   {
     id: 'mixed_order',
     label: 'Mixed order',
-    description: 'Items from different orders are mixed together.',
+    description: 'An item from another order enters the chute.',
   },
   {
     id: 'wrong_wall',
     label: 'Wrong wall',
-    description: 'An order is routed to the wrong wall.',
+    description: 'An item is routed to a different wall.',
   },
 ]
 
 const rnd = (n: number) => Math.floor(Math.random() * n)
-
 const chance = (rate: number) => Math.random() < rate
 
-const randomId = () => `ORD-${1000 + rnd(9000)}`
-
-const defaultSettings: SimulationSettings = {
-  rate: 0.25,
-  walls: 1,
-  chutesPerWall: 4,
-  minItems: 1,
-  maxItems: 3,
-  enabledFailures: [
-    'item_misroute',
-    'wrong_department',
-  ],
+function differentNumber(current: number, max: number): number {
+  if (max <= 1) return current
+  let result = current
+  while (result === current) result = 1 + rnd(max)
+  return result
 }
 
 export function build(
   rate = 0.25,
-  overrides: Partial<SimulationSettings> = {},
+  overrides: SimulationSettings = {},
 ): Scenario {
-  const settings = {
-    ...defaultSettings,
-    ...overrides,
-    rate: Math.max(0, Math.min(1, overrides.rate ?? rate)),
-  }
-
-  const chuteCount = Math.max(1, settings.chutesPerWall)
-  const chutes: Item[][] = Array.from(
-    { length: chuteCount },
-    () => [],
+  const wallCount = Math.max(1, Math.min(20, overrides.walls ?? 2))
+  const chutesPerWall = Math.max(
+    1,
+    Math.min(20, overrides.chutesPerWall ?? 4),
   )
 
-  const orders: Order[] = chutes.map((_, index) => {
-    const id = randomId()
+  const enabled = new Set<FailureType>(
+    overrides.enabledFailures ??
+      overrides.failures ?? [
+        'item_misroute',
+        'wrong_department',
+        'missing_item',
+        'extra_item',
+        'wrong_wall',
+      ],
+  )
+
+  const orders: Order[] = []
+  const locations: Chute[] = []
+
+  // Create every wall and its chutes.
+  for (let wall = 1; wall <= wallCount; wall++) {
+    for (let chute = 1; chute <= chutesPerWall; chute++) {
+      locations.push({ wall, chute, items: [] })
+    }
+  }
+
+  const getChute = (wall: number, chute: number) =>
+    locations.find((c) => c.wall === wall && c.chute === chute)!
+
+  // Create one order for each chute.
+  for (const location of locations) {
+    const id = `ORD-${location.wall}${location.chute}-${100 + rnd(900)}`
+    const failures: FailureType[] = []
 
     const wrongDepartment =
-      settings.enabledFailures.includes('wrong_department') &&
-      chance(settings.rate)
+      enabled.has('wrong_department') && chance(rate)
 
-    const dept: Dept = wrongDepartment
-      ? 'SMART_PACK'
-      : 'AFE'
+    const dept: Dept = wrongDepartment ? 'SMART_PACK' : 'AFE'
 
-    const itemCount =
-      settings.minItems +
-      rnd(Math.max(1, settings.maxItems - settings.minItems + 1))
+    if (wrongDepartment) failures.push('wrong_department')
 
-    const items: Item[] = Array.from(
-      { length: itemCount },
-      (_, n) => ({
-        id: `${id}-${n + 1}`,
-        orderId: id,
-        w: 80 + rnd(320),
-      }),
-    )
+    const itemCount = 1 + rnd(3)
 
-    const pkg =
+    const items: Item[] = Array.from({ length: itemCount }, (_, index) => ({
+      id: `${id}-${index + 1}`,
+      orderId: id,
+      w: 80 + rnd(320),
+      wall: location.wall,
+      chute: location.chute,
+    }))
+
+    let pkg =
       dept === 'AFE'
-        ? items.length > 2
+        ? itemCount > 2
           ? 'AFE-M'
           : 'AFE-S'
         : 'SP-POLY'
 
-    return {
+    if (enabled.has('wrong_package') && chance(rate)) {
+      pkg = pkg === 'AFE-S' ? 'AFE-M' : 'AFE-S'
+      failures.push('wrong_package')
+    }
+
+    const order: Order = {
       id,
       dept,
       pkg,
-      chute: index + 1,
-      wall: WALL,
+      wall: location.wall,
+      chute: location.chute,
       items,
-      failures: wrongDepartment
-        ? ['wrong_department']
-        : [],
+      failures,
     }
-  })
 
-  orders.forEach((order) => {
-    order.items.forEach((item) => {
-      const misroute =
-        settings.enabledFailures.includes('item_misroute') &&
-        chance(settings.rate)
+    orders.push(order)
 
-      const destination = misroute
-        ? rnd(chuteCount)
-        : order.chute - 1
+    for (const original of items) {
+      let targetWall = location.wall
+      let targetChute = location.chute
 
-      chutes[destination].push(item)
-    })
-  })
+      if (enabled.has('wrong_wall') && wallCount > 1 && chance(rate)) {
+        targetWall = differentNumber(location.wall, wallCount)
+        failures.push('wrong_wall')
+        original.failure = 'wrong_wall'
+      }
 
-  // Extra items: duplicate a physical item into another order's chute.
-  if (settings.enabledFailures.includes('extra_item')) {
-    orders.forEach((order) => {
-      if (!chance(settings.rate) || !order.items.length) return
+      if (enabled.has('item_misroute') && chance(rate)) {
+        targetChute = differentNumber(location.chute, chutesPerWall)
+        failures.push('item_misroute')
+        original.failure = 'item_misroute'
+      }
 
-      const item = order.items[rnd(order.items.length)]
-      const destination = rnd(chuteCount)
+      if (
+        enabled.has('missing_item') &&
+        chance(rate * 0.5)
+      ) {
+        failures.push('missing_item')
+        continue
+      }
 
-      chutes[destination].push({
-        ...item,
-        id: `${item.id}-EXTRA`,
+      let item = { ...original }
+
+      if (
+        enabled.has('weight_discrepancy') &&
+        chance(rate)
+      ) {
+        item.w += chance(0.5) ? 60 : -60
+        item.failure = 'weight_discrepancy'
+        failures.push('weight_discrepancy')
+      }
+
+      const destination = getChute(targetWall, targetChute)
+      destination.items.push(item)
+
+      if (
+        enabled.has('duplicate_scan') &&
+        chance(rate * 0.5)
+      ) {
+        destination.items.push({
+          ...item,
+          id: `${item.id}-DUP`,
+          duplicateOf: item.id,
+          failure: 'duplicate_scan',
+        })
+        failures.push('duplicate_scan')
+      }
+
+      if (
+        enabled.has('extra_item') &&
+        chance(rate * 0.35)
+      ) {
+        destination.items.push({
+          id: `${id}-EXTRA-${rnd(9999)}`,
+          orderId: id,
+          w: 80 + rnd(320),
+          wall: targetWall,
+          chute: targetChute,
+          failure: 'extra_item',
+        })
+        failures.push('extra_item')
+      }
+    }
+  }
+
+  // Occasionally place an item from another order in a chute.
+  if (enabled.has('mixed_order') && orders.length > 1) {
+    for (const order of orders) {
+      if (!chance(rate * 0.5)) continue
+
+      const otherOrder = orders.find((o) => o.id !== order.id)!
+      const foreignItem = otherOrder.items[0]
+
+      if (!foreignItem) continue
+
+      const destination = getChute(order.wall, order.chute)
+
+      destination.items.push({
+        ...foreignItem,
+        id: `${foreignItem.id}-MIXED`,
+        wall: order.wall,
+        chute: order.chute,
+        failure: 'mixed_order',
       })
 
-      order.failures?.push('extra_item')
-    })
+      order.failures.push('mixed_order')
+    }
   }
 
-  // Missing items: remove an item from the physical sort stream.
-  if (settings.enabledFailures.includes('missing_item')) {
-    orders.forEach((order) => {
-      if (!chance(settings.rate) || order.items.length < 2) return
+  const walls: Wall[] = Array.from(
+    { length: wallCount },
+    (_, index) => ({
+      id: index + 1,
+      chutes: locations.filter((c) => c.wall === index + 1),
+    }),
+  )
 
-      const item = order.items[rnd(order.items.length)]
-      const chute = chutes.findIndex((items) =>
-        items.some((candidate) => candidate.id === item.id),
-      )
-
-      if (chute !== -1) {
-        chutes[chute] = chutes[chute].filter(
-          (candidate) => candidate.id !== item.id,
-        )
-        order.failures?.push('missing_item')
-      }
-    })
+  return {
+    orders,
+    locations,
+    walls,
+    // Kept for compatibility with the current App.tsx.
+    chutes: locations.map((location) => location.items),
   }
-
-  // Wrong wall: represented by a wall assignment for future multi-wall UI.
-  if (settings.enabledFailures.includes('wrong_wall')) {
-    orders.forEach((order) => {
-      if (!chance(settings.rate)) return
-
-      order.wall = WALL + 1
-      order.failures?.push('wrong_wall')
-    })
-  }
-
-  return { orders, chutes }
 }
