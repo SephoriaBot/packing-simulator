@@ -18,10 +18,11 @@ export const CHUTES = 4
 export const TOTE_SLOTS = 3 // orders one Smart Pack station can hold at a time
 export const DUNNAGE = 15
 export const TOLERANCE = 25
+// Weights are placeholder guesses in grams. Replace with real bag weights.
 export const BOXES = [
-  { id: 'AFE-S', weight: 120, dept: 'AFE' as Dept },
-  { id: 'AFE-M', weight: 220, dept: 'AFE' as Dept },
-  { id: 'SP-POLY', weight: 40, dept: 'SMART_PACK' as Dept },
+  { id: 'RUM-S', label: 'Rum bag S', weight: 35, dept: 'AFE' as Dept },
+  { id: 'RUM-M', label: 'Rum bag M', weight: 60, dept: 'AFE' as Dept },
+  { id: 'JIFFY', label: 'Jiffy bag', weight: 20, dept: 'SMART_PACK' as Dept },
 ]
 
 const rnd = (n: number) => Math.floor(Math.random() * n)
@@ -65,7 +66,7 @@ export function build(o: Opts): Scenario {
       sku: SKUS[rnd(SKUS.length)],
       w: 80 + rnd(320),
     }))
-    const pkg = dept === 'AFE' ? (items.length > 2 ? 'AFE-M' : 'AFE-S') : 'SP-POLY'
+    const pkg = dept === 'AFE' ? (items.length > 2 ? 'RUM-M' : 'RUM-S') : 'JIFFY'
     orders.push({ id, dept, wall: spot.wall, chute: spot.chute, pkg, items, overflow: dept !== 'AFE' })
     // The sorter sometimes drops an item in a different chute on the same wall.
     const here = spot
