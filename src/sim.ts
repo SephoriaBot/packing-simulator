@@ -49,6 +49,7 @@ export type Order = {
   id: string
   dept: Dept
   expectedDept?: Dept
+  stationId?: string
   pkg: string
   chute: number
   wall: number
@@ -74,7 +75,15 @@ export type Chute = {
 export type Wall = {
   id: number
   dept?: Dept
+  stationId?: string
   chutes: Chute[]
+}
+
+export type InductionStation = {
+  id: string
+  name: string
+  dept: Dept
+  wall: number
 }
 
 export type Scenario = {
@@ -82,17 +91,19 @@ export type Scenario = {
   chutes: Item[][]
   locations: Chute[]
   walls: Wall[]
+  stations: InductionStation[]
 }
 
 export type SimulationSettings = {
+  // Legacy setting retained for compatibility.
+  // Use afeWalls and smartPackWalls for the new routing model.
   walls?: number
+  afeWalls?: number
+  smartPackWalls?: number
   chutesPerWall?: number
   failures?: FailureType[]
   enabledFailures?: FailureType[]
 }
-
-// Sample catalog values. Replace these with real product data later.
-// Weights and dimensions are illustrative, not workplace specifications.
 
 export const PRODUCTS: Product[] = [
   {
@@ -179,9 +190,6 @@ export const BOXES: PackageType[] = [
 
 export const DUNNAGE = 15
 
-// Sample dynamic tolerance rule.
-// The range grows with the number of items in the shipment.
-// This is adjustable when the real rule is known.
 export function getWeightTolerance(itemCount: number): number {
   return 10 + Math.max(0, itemCount - 1) * 5
 }
@@ -272,8 +280,6 @@ function fits(
   )
 }
 
-// This deliberately uses combined dimensions rather than a full 3D
-// arrangement/packing algorithm, matching the simplified behavior described.
 export function getCombinedDimensions(items: Item[]): Dimensions {
   return items.reduce(
     (total, item) => ({
@@ -333,40 +339,66 @@ function differentNumber(current: number, max: number): number {
   return result
 }
 
-function createWalls(
-  wallCount: number,
+function createStations(
+  afeWalls: number,
+  smartPackWalls: number,
   chutesPerWall: number,
-): Wall[] {
+): { stations: InductionStation[]; walls: Wall[] } {
+  const stations: InductionStation[] = []
   const walls: Wall[] = []
+  let wallId = 1
 
-  for (let id = 1; id <= wallCount; id++) {
-    // Walls belong to one department only.
-    const dept: Dept = id % 2 === 1 ? 'AFE' : 'SMART_PACK'
+  const addDepartmentStations = (
+    dept: Dept,
+    count: number,
+    prefix: string,
+  ) => {
+    for (let index = 1; index <= count; index++) {
+      const stationId = `${prefix}-${String(index).padStart(2, '0')}`
 
-    const chutes: Chute[] = Array.from(
-      { length: chutesPerWall },
-      (_, index) => {
-        const chute = index + 1
+      const station: InductionStation = {
+        id: stationId,
+        name: `${prefix} Station ${index}`,
+        dept,
+        wall: wallId,
+      }
 
-        return {
-          wall: id,
-          chute,
-          dept,
-          items: [],
-          dimensions:
-            chute % 3 === 1
-              ? { length: 30, width: 22, height: 12 }
-              : chute % 3 === 2
-                ? { length: 45, width: 35, height: 25 }
-                : { length: 60, width: 45, height: 35 },
-        }
-      },
-    )
+      const chutes: Chute[] = Array.from(
+        { length: chutesPerWall },
+        (_, chuteIndex) => {
+          const chute = chuteIndex + 1
 
-    walls.push({ id, dept, chutes })
+          return {
+            wall: wallId,
+            chute,
+            dept,
+            items: [],
+            dimensions:
+              chute % 3 === 1
+                ? { length: 30, width: 22, height: 12 }
+                : chute % 3 === 2
+                  ? { length: 45, width: 35, height: 25 }
+                  : { length: 60, width: 45, height: 35 },
+          }
+        },
+      )
+
+      stations.push(station)
+      walls.push({
+        id: wallId,
+        dept,
+        stationId,
+        chutes,
+      })
+
+      wallId++
+    }
   }
 
-  return walls
+  addDepartmentStations('AFE', afeWalls, 'AFE')
+  addDepartmentStations('SMART_PACK', smartPackWalls, 'SP')
+
+  return { stations, walls }
 }
 
 function chooseChute(
@@ -391,7 +423,17 @@ export function build(
   rate = 0.25,
   overrides: SimulationSettings = {},
 ): Scenario {
-  const wallCount = Math.max(2, Math.min(20, overrides.walls ?? 4))
+  // These defaults reflect the current station layout described.
+  const afeWalls = Math.max(
+    1,
+    Math.min(30, overrides.afeWalls ?? 14),
+  )
+
+  const smartPackWalls = Math.max(
+    1,
+    Math.min(30, overrides.smartPackWalls ?? 1),
+  )
+
   const chutesPerWall = Math.max(
     1,
     Math.min(20, overrides.chutesPerWall ?? 4),
@@ -408,12 +450,14 @@ export function build(
       ],
   )
 
-  const walls = createWalls(wallCount, chutesPerWall)
+  const { stations, walls } = createStations(
+    afeWalls,
+    smartPackWalls,
+    chutesPerWall,
+  )
+
   const locations = walls.flatMap((wall) => wall.chutes)
   const orders: Order[] = []
-
-  const getWallForDept = (dept: Dept) =>
-    walls.filter((wall) => wall.dept === dept)
 
   const getLocation = (wall: number, chute: number) =>
     locations.find(
@@ -421,8 +465,14 @@ export function build(
         location.wall === wall && location.chute === chute,
     )
 
-  // Generate orders across the available walls.
-  const orderCount = wallCount * chutesPerWall
+  const getStationsForDept = (dept: Dept) =>
+    stations.filter((station) => station.dept === dept)
+
+  // Generate orders across the available induction stations.
+  const orderCount = stations.reduce(
+    (total, station) => total + chutesPerWall,
+    0,
+  )
 
   for (let index = 0; index < orderCount; index++) {
     const id = `ORD-${1000 + index}-${100 + rnd(900)}`
@@ -455,15 +505,13 @@ export function build(
 
     const selectedBox = selectPackage(dept, items)
 
-    // If no box fits, use the largest eligible package as a visible
-    // packaging failure rather than silently inventing a suitable box.
     const eligibleBoxes = BOXES.filter((box) =>
       box.departments.includes(dept),
     )
 
     let pkg =
       selectedBox?.id ??
-      eligibleBoxes.sort(
+      [...eligibleBoxes].sort(
         (a, b) =>
           b.dimensions.length * b.dimensions.width * b.dimensions.height -
           a.dimensions.length * a.dimensions.width * a.dimensions.height,
@@ -488,11 +536,19 @@ export function build(
 
     let actualWeight = expectedWeight
 
-    const eligibleWalls = getWallForDept(dept)
-    const selectedWall =
-      eligibleWalls.length > 0
-        ? eligibleWalls[rnd(eligibleWalls.length)]
-        : walls[0]
+    // The department selects the eligible induction stations.
+    // Each station is permanently associated with one wall.
+    const eligibleStations = getStationsForDept(dept)
+    const selectedStation =
+      eligibleStations[rnd(eligibleStations.length)] ?? stations[0]
+
+    if (!selectedStation) continue
+
+    const selectedWall = walls.find(
+      (wall) => wall.id === selectedStation.wall,
+    )
+
+    if (!selectedWall) continue
 
     let destinationWall = selectedWall
     let destinationChute = chooseChute(
@@ -500,7 +556,7 @@ export function build(
       packageDimensions,
     )
 
-    // Wrong-wall bug: assign the shipment to a wall owned by another dept.
+    // Deliberate wrong-wall failure.
     if (enabled.has('wrong_wall') && chance(rate)) {
       const otherWalls = walls.filter((wall) => wall.dept !== dept)
 
@@ -510,11 +566,16 @@ export function build(
       }
     }
 
-    if (!destinationChute || destinationChute.wall !== destinationWall.id) {
-      destinationChute = chooseChute(destinationWall, packageDimensions)
+    if (
+      !destinationChute ||
+      destinationChute.wall !== destinationWall.id
+    ) {
+      destinationChute = chooseChute(
+        destinationWall,
+        packageDimensions,
+      )
     }
 
-    // If no chute fits, use the largest chute on that wall.
     if (!destinationChute) {
       destinationChute = [...destinationWall.chutes].sort((a, b) => {
         const volume = (d: Dimensions) =>
@@ -530,6 +591,7 @@ export function build(
       id,
       dept,
       expectedDept,
+      stationId: selectedStation.id,
       pkg,
       wall: destinationWall.id,
       chute: destinationChute.chute,
@@ -559,7 +621,7 @@ export function build(
         actualWeight += item.w - original.w
       }
 
-      let targetWall = destinationWall.id
+      const targetWall = destinationWall.id
       let targetChute = destinationChute.chute
 
       if (enabled.has('item_misroute') && chance(rate)) {
@@ -606,7 +668,7 @@ export function build(
     order.failures = [...new Set(failures)]
   }
 
-  // Occasionally place an item from another order in a chute.
+  // Deliberately put an item from another order into this order's chute.
   if (enabled.has('mixed_order') && orders.length > 1) {
     for (const order of orders) {
       if (!chance(rate * 0.5)) continue
@@ -636,6 +698,7 @@ export function build(
     orders,
     locations,
     walls,
+    stations,
     chutes: locations.map((location) => location.items),
   }
 }
