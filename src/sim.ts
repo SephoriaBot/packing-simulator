@@ -1,4 +1,4 @@
-// Model: 14 AFE walls, 16 packers per wall, 20 chutes behind each packer.
+// Model: 14 AFE walls, 8 packers per wall (112 stations), 20 chutes behind each packer.
 // Smart Pack has no walls: its totes go straight to stations. Working theory: when
 // Smart Pack stations are full, orders are diverted onto AFE chutes (the leak).
 export type Dept = 'AFE' | 'SMART_PACK'
@@ -13,7 +13,7 @@ export type Scenario = { orders: Order[]; spots: Spot[] }
 export type Opts = { ready: number; leaks: number; sorterErr: number }
 
 export const WALLS = 14
-export const PACKERS = 16
+export const PACKERS = 8
 export const CHUTES = 20
 export const AFE_CHUTES = WALLS * PACKERS * CHUTES
 export const TOTE_SLOTS = 3 // orders one Smart Pack station holds at a time
