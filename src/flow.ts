@@ -1,6 +1,7 @@
 // Flow model: how AFE chutes fill and empty over time. One tick = one minute.
-// Pace, stations and Smart Pack volume come from rough floor estimates. Pick rate, sort speed
-// and Smart Pack stations are still guesses.
+// Pace, stations, sorter speed and tote volume come from rough floor estimates. Pick rate,
+// sorter headcount and the number of tote stations are still guesses.
+// Smart Pack and Pack Singles share one tote queue here, and leaks are split evenly between them.
 import { AFE_CHUTES, TOTE_SLOTS, WALLS } from './sim'
 
 export type Flow = {
@@ -18,6 +19,11 @@ export type Controls = {
   packers: number
   spStations: number
   spArrivals: number
+  packerRate: number // items one packer packs per hour (150 is about the AFE average)
+  sorters: number // sorters working AFE (two per wall at most)
+  sorterRate: number // items one sorter sorts per hour (400 is good, most are lower)
+  inductors: number // inductors working AFE
+  inductorRate: number // items one inductor scans per hour (800 to 1000)
   floorDown: boolean
   min99: boolean
 }
@@ -26,9 +32,9 @@ export type Status = { level: 'ok' | 'warn' | 'lock'; text: string }
 export const MAX_PACKERS = 112 // AFE stations: 14 walls x 8
 export const PPW_LIMIT = 60 // packable per wall that AFE rarely goes above at peak
 const READY_LIMIT = PPW_LIMIT * WALLS
-const PICK_RATE = 95 // new orders pick sends to AFE per minute (guess)
-const PACK_RATE = 1.0 // orders one packer finishes per minute (about 150 items an hour)
-const SORT_RATE = 0.3 // share of incomplete orders that finish each minute (short waits)
+const PICK_RATE = 55 // new orders pick sends to AFE per minute (guess)
+export const MAX_SORTERS = 28 // two per wall
+const ITEMS_PER_ORDER = 2.5
 const SP_RATE = 0.15 // totes one Smart Pack station finishes per minute (about 100 an hour across 12)
 const LEAK_STAY = 0.8 // share of diverted orders still sitting on AFE chutes a minute later
 
@@ -36,11 +42,13 @@ export const initial = (): Flow => ({ t: 0, free: AFE_CHUTES - 700, incomplete: 
 export const smartPackCapacity = (c: Controls) => c.spStations * TOTE_SLOTS
 
 export function tick(f: Flow, c: Controls): Flow {
-  const packed = Math.min(f.ready, Math.round(c.packers * PACK_RATE))
+  const packed = Math.min(f.ready, Math.round((c.packers * c.packerRate) / 60 / ITEMS_PER_ORDER))
   const freeNow = f.free + packed
   // Full pack walls slow the rebinners (sorters) down. A floor going down stops them.
   const pressure = f.ready > READY_LIMIT ? 0.5 : 1
-  const done = Math.round(f.incomplete * (c.floorDown ? 0 : SORT_RATE * pressure))
+  // Inductors and sorters feed the chutes. Whichever is slower caps how many orders finish each minute.
+  const sortCapacity = Math.min((c.sorters * c.sorterRate) / 60 / ITEMS_PER_ORDER, (c.inductors * c.inductorRate) / 60 / ITEMS_PER_ORDER)
+  const done = c.floorDown ? 0 : Math.min(f.incomplete, sortCapacity * pressure)
   // MINs 99: pick only sends closers, so no new orders take chutes.
   const release = c.min99 ? 0 : Math.min(PICK_RATE, freeNow)
 
@@ -67,7 +75,7 @@ export function status(f: Flow, c: Controls): Status {
   if (f.free < AFE_CHUTES * 0.02) {
     if (c.floorDown)
       return { level: 'lock', text: 'Sort lock. A floor is down, so nothing can finish and every chute fills with incompletes.' }
-    return f.ready >= f.incomplete
+    return f.ready >= f.incomplete || f.ready > READY_LIMIT * 0.9
       ? { level: 'lock', text: 'Pack-side lock. Walls are full of orders waiting to be packed, so new orders have nowhere to go.' }
       : { level: 'lock', text: 'Sort lock. Chutes are full of incompletes waiting for their last items.' }
   }
