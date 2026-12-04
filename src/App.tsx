@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  build, fitting, pkgOf, spotIdx,
+  build, fitting, pkgOf, spotIdx, DEPT_NAME, REPLACE_SECONDS,
   WALLS, PACKERS, CHUTES, AFE_CHUTES, DUNNAGE, TOLERANCE,
   type Scenario, type Order, type Item,
 } from './sim'
-import { initial, tick, status, forecast, smartPackCapacity, MAX_PACKERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
+import { initial, tick, status, forecast, smartPackCapacity, MAX_PACKERS, MAX_SORTERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
@@ -31,13 +31,13 @@ function moveItem(p: Scenario, it: Item, o: Order, chute?: number): Scenario {
 export default function App() {
   // simulation
   const [flow, setFlow] = useState(initial)
-  const [ctl, setCtl] = useState<Controls>({ packers: 98, spStations: 12, spArrivals: 2.8, floorDown: false, min99: false })
+  const [ctl, setCtl] = useState<Controls>({ packers: 60, packerRate: 150, spStations: 12, spArrivals: 2.8, sorters: 28, sorterRate: 300, inductors: 10, inductorRate: 900, floorDown: false, min99: false })
   const [running, setRunning] = useState(false)
   const [speed, setSpeed] = useState(5)
   const [sorterErr, setSorterErr] = useState(0.1)
   // pack screen
   const [page, setPage] = useState<'pack' | 'sim' | 'predict'>('pack')
-  const [pin, setPin] = useState({ incomplete: 300, ready: 400, tote: 20, packers: 98, spStations: 12, spArrivals: 2.8, floorDown: false, min99: false })
+  const [pin, setPin] = useState({ incomplete: 300, ready: 400, tote: 20, packers: 60, packerRate: 150, spStations: 12, spArrivals: 2.8, sorters: 28, sorterRate: 300, inductors: 10, inductorRate: 900, floorDown: false, min99: false })
   const [sc, setSc] = useState<Scenario>(() => build({ ready: initial().ready, leaks: 0, sorterErr: 0.1 }))
   const [wallId, setWallId] = useState(1)
   const [packerId, setPackerId] = useState(1)
@@ -91,13 +91,14 @@ export default function App() {
     setOrder(o); setScanned([]); setResult(''); setDun(DUNNAGE); setNote('')
     if (o.dept !== 'AFE') {
       setPkgId(fitting(orderSize(o))[0].id)
-      post(o, 'overflow', 'Smart Pack order diverted to an AFE wall')
+      post(o, 'overflow', `${DEPT_NAME[o.dept]} order diverted to an AFE wall`)
+      if (o.dept === 'PACK_SINGLES') post(o, 'package_not_stocked', 'Pack Singles package is not stocked at AFE')
     } else setPkgId(o.pkg)
   }
 
   const findLeak = () => {
     const l = sc.orders.find((o) => o.dept !== 'AFE')
-    if (!l) { setNote('No Smart Pack orders on AFE chutes right now. Back up Smart Pack on the Simulation page to see some.'); return }
+    if (!l) { setNote('No Smart Pack or Pack Singles orders on AFE chutes right now. Back up the tote stations on the Simulation page to see some.'); return }
     setWallId(l.wall); setPackerId(l.packer); setOrder(null); setNote('')
   }
 
@@ -163,7 +164,8 @@ export default function App() {
     setResult(
       `Expected ${exp} g (allowed ${exp - TOLERANCE} to ${exp + TOLERANCE}), actual ${actual} g. ` +
         `${passes ? 'Passes.' : `Kicked out, ${Math.abs(actual - exp)} g ${actual > exp ? 'over' : 'under'}.`}` +
-        `${missing.length ? ' Packed short.' : ''}`,
+        `${missing.length ? ' Packed short.' : ''}` +
+        `${order.dept === 'PACK_SINGLES' ? ` Lost about ${REPLACE_SECONDS} s finding a package.` : ''}`,
     )
     if (!passes) post(order, 'weight_kickout', `${actual} g vs expected ${exp} g in ${pkgId}`)
   }
@@ -187,17 +189,18 @@ export default function App() {
 
   // Predict page: run the model forward from numbers typed in, and compare fixes.
   const copyFromSim = () =>
-    setPin({ incomplete: Math.round(flow.incomplete), ready: Math.round(flow.ready), tote: Math.round(flow.tote), packers: ctl.packers, spStations: ctl.spStations, spArrivals: ctl.spArrivals, floorDown: ctl.floorDown, min99: ctl.min99 })
-  const pnum = (k: 'incomplete' | 'ready' | 'tote' | 'packers' | 'spStations' | 'spArrivals') => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setPin({ incomplete: Math.round(flow.incomplete), ready: Math.round(flow.ready), tote: Math.round(flow.tote), packers: ctl.packers, packerRate: ctl.packerRate, spStations: ctl.spStations, spArrivals: ctl.spArrivals, sorters: ctl.sorters, sorterRate: ctl.sorterRate, inductors: ctl.inductors, inductorRate: ctl.inductorRate, floorDown: ctl.floorDown, min99: ctl.min99 })
+  const pnum = (k: 'incomplete' | 'ready' | 'tote' | 'packers' | 'spStations' | 'spArrivals' | 'sorters' | 'sorterRate' | 'packerRate' | 'inductors' | 'inductorRate') => (e: React.ChangeEvent<HTMLInputElement>) =>
     setPin((p) => ({ ...p, [k]: Math.max(0, Number(e.target.value) || 0) }))
   const pflow = (): Flow => ({ t: 0, free: Math.max(0, AFE_CHUTES - pin.incomplete - pin.ready), incomplete: pin.incomplete, ready: pin.ready, tote: pin.tote, leaks: 0, packed: 0, diverted: 0, held: 0 })
-  const pctl: Controls = { packers: pin.packers, spStations: pin.spStations, spArrivals: pin.spArrivals, floorDown: pin.floorDown, min99: pin.min99 }
+  const pctl: Controls = { packers: pin.packers, packerRate: pin.packerRate, spStations: pin.spStations, spArrivals: pin.spArrivals, sorters: pin.sorters, sorterRate: pin.sorterRate, inductors: pin.inductors, inductorRate: pin.inductorRate, floorDown: pin.floorDown, min99: pin.min99 }
   const options: { name: string; plan?: Plan }[] = [
     { name: 'Do nothing' },
     { name: 'Add 10 packers now', plan: { at: 0, patch: { packers: Math.min(MAX_PACKERS, pin.packers + 10) } } },
     { name: 'Start MINs 99 now', plan: { at: 0, patch: { min99: true } } },
     { name: 'Start MINs 99 in 30 min', plan: { at: 30, patch: { min99: true } } },
-    { name: 'Open 4 more Smart Pack stations', plan: { at: 0, patch: { spStations: pin.spStations + 4 } } },
+    { name: 'Add 5 sorters now', plan: { at: 0, patch: { sorters: Math.min(MAX_SORTERS, pin.sorters + 5) } } },
+    { name: 'Open 4 more tote stations', plan: { at: 0, patch: { spStations: pin.spStations + 4 } } },
   ]
   const rows = page === 'predict' ? options.map((o) => ({ ...o, fc: forecast(pflow(), pctl, o.plan) })) : []
   const base = rows[0]?.fc
@@ -243,7 +246,7 @@ export default function App() {
               {stationOrders.map((o) => (
                 <button key={o.id} className={`chip ${order?.id === o.id ? 'on' : ''}`} onClick={() => open(o)}>
                   Chute {o.chute}: {o.items.length} items
-                  {o.dept !== 'AFE' && <span className="tag">Smart Pack</span>}
+                  {o.dept !== 'AFE' && <span className="tag">{DEPT_NAME[o.dept]}</span>}
                 </button>
               ))}
             </aside>
@@ -259,7 +262,7 @@ export default function App() {
 
                   {order.dept !== 'AFE' && (
                     <div className="banner">
-                      <strong>Smart Pack order on an AFE wall.</strong> Pack it here in AFE material. The weight check does not change, so pick the package closest to the expected weight.
+                      <strong>{DEPT_NAME[order.dept]} order on an AFE wall.</strong>{order.dept === 'PACK_SINGLES' && ` Its package is not stocked here, so finding a replacement costs about ${REPLACE_SECONDS} seconds.`} Pack it here in AFE material. The weight check does not change, so pick the package closest to the expected weight.
                       <div>
                         {fitting(orderSize(order)).slice(0, 6).map((b) => (
                           <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.label} ({delta(order, b.id)})</button>
@@ -340,11 +343,11 @@ export default function App() {
             <div className="card"><small>Waiting for items</small><strong>{num(flow.incomplete)}</strong><small>sort side</small></div>
             <div className="card"><small>Ready to pack</small><strong>{num(flow.ready)}</strong><small>pack side</small></div>
             <div className="card">
-              <small>Smart Pack totes</small><strong>{num(flow.tote)}</strong>
+              <small>Tote orders waiting</small><strong>{num(flow.tote)}</strong>
               <div className="meter"><div style={{ width: `${Math.min(100, (flow.tote / Math.max(1, spCap)) * 100)}%` }} /></div>
               <small>room for {num(spCap)}</small>
             </div>
-            <div className="card"><small>Smart Pack orders on AFE chutes</small><strong>{num(flow.leaks)}</strong></div>
+            <div className="card"><small>Tote orders on AFE chutes</small><strong>{num(flow.leaks)}</strong></div>
           </div>
 
           <h2>Run it</h2>
@@ -364,16 +367,31 @@ export default function App() {
           <label>Packers working {ctl.packers} of {MAX_PACKERS}{' '}
             <input type="range" min={0} max={MAX_PACKERS} value={ctl.packers} onChange={(e) => set({ packers: Number(e.target.value) })} />
           </label>
-          <label>Smart Pack stations open {ctl.spStations}{' '}
+          <label>Packer speed {ctl.packerRate} items/hr{' '}
+            <input type="range" min={60} max={300} step={10} value={ctl.packerRate} onChange={(e) => set({ packerRate: Number(e.target.value) })} />
+          </label>
+          <label>Tote stations open (Smart Pack and Pack Singles) {ctl.spStations}{' '}
             <input type="range" min={1} max={30} value={ctl.spStations} onChange={(e) => set({ spStations: Number(e.target.value) })} />
           </label>
-          <label>Smart Pack totes arriving per minute {ctl.spArrivals.toFixed(1)}{' '}
+          <label>Tote orders arriving per minute {ctl.spArrivals.toFixed(1)}{' '}
             <input type="range" min={0} max={6} step={0.1} value={ctl.spArrivals} onChange={(e) => set({ spArrivals: Number(e.target.value) })} />
+          </label>
+          <label>Sorters working {ctl.sorters}{' '}
+            <input type="range" min={0} max={MAX_SORTERS} value={ctl.sorters} onChange={(e) => set({ sorters: Number(e.target.value) })} />
+          </label>
+          <label>Sorter speed {ctl.sorterRate} items/hr{' '}
+            <input type="range" min={100} max={400} step={10} value={ctl.sorterRate} onChange={(e) => set({ sorterRate: Number(e.target.value) })} />
+          </label>
+          <label>Inductors working {ctl.inductors}{' '}
+            <input type="range" min={0} max={30} value={ctl.inductors} onChange={(e) => set({ inductors: Number(e.target.value) })} />
+          </label>
+          <label>Inductor speed {ctl.inductorRate} items/hr{' '}
+            <input type="range" min={800} max={1000} step={10} value={ctl.inductorRate} onChange={(e) => set({ inductorRate: Number(e.target.value) })} />
           </label>
           <label>Sorter mistakes {Math.round(sorterErr * 100)}%{' '}
             <input type="range" min={0} max={0.5} step={0.05} value={sorterErr} onChange={(e) => setSorterErr(Number(e.target.value))} />
           </label>
-          <p><small>Pace, stations and Smart Pack volume come from your estimates. Pick speed, sort speed and Smart Pack stations are still guesses. Preferred staffing is 98 packers, and AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
+          <p><small>Pace, stations, sorter speed and tote volume come from your estimates. Pick speed, sorter headcount and tote stations are still guesses. Smart Pack and Pack Singles share one queue here, and leaks are split evenly. Staffing is not always full, so packers and rates start lower than the 98 preferred. AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
 
           <h2>Saved problems</h2>
           <table>
@@ -391,10 +409,15 @@ export default function App() {
           {([
             ['incomplete', 'Waiting for items'],
             ['ready', 'Ready to pack'],
-            ['tote', 'Smart Pack totes waiting'],
+            ['tote', 'Tote orders waiting (Smart Pack and Pack Singles)'],
             ['packers', `Packers working (of ${MAX_PACKERS})`],
-            ['spStations', 'Smart Pack stations open'],
-            ['spArrivals', 'Smart Pack totes arriving per minute'],
+            ['packerRate', 'Packer speed (items per hour)'],
+            ['spStations', 'Tote stations open'],
+            ['spArrivals', 'Tote orders arriving per minute'],
+            ['sorters', 'Sorters working'],
+            ['sorterRate', 'Sorter speed (items per hour, 400 is good)'],
+            ['inductors', 'Inductors working'],
+            ['inductorRate', 'Inductor speed (items per hour, 800 to 1000)'],
           ] as const).map(([k, text]) => (
             <label key={k}>{text}{' '}
               <input type="number" inputMode="decimal" min={0} step={k === 'spArrivals' ? 0.1 : 1} value={pin[k]} onChange={pnum(k)} style={{ width: 90 }} />
@@ -415,7 +438,7 @@ export default function App() {
                   : base.warnIn !== null
                     ? `No lock in the next 4 hours, but a warning in about ${base.warnIn} minutes.`
                     : 'No lock or warning in the next 4 hours.'}
-                {base.leaksIn !== null && ` Smart Pack orders start going to AFE in about ${base.leaksIn} minutes.`}
+                {base.leaksIn !== null && ` Tote orders start going to AFE in about ${base.leaksIn} minutes.`}
               </div>
 
               <h2>Compare fixes</h2>
