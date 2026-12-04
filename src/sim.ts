@@ -1,7 +1,9 @@
 // Model: 14 AFE walls, 8 packers per wall (112 stations), 20 chutes behind each packer.
 // Smart Pack has no walls: its totes go straight to stations. Working theory: when
 // Smart Pack stations are full, orders are diverted onto AFE chutes (the leak).
-export type Dept = 'AFE' | 'SMART_PACK'
+export type Dept = 'AFE' | 'SMART_PACK' | 'PACK_SINGLES'
+export const DEPT_NAME: Record<Dept, string> = { AFE: 'AFE', SMART_PACK: 'Smart Pack', PACK_SINGLES: 'Pack Singles' }
+export const REPLACE_SECONDS = 45 // guess: time lost finding a replacement for a package AFE doesn't stock
 export type Item = { id: string; orderId: string; sku: string; w: number; size: number }
 export type Order = {
   id: string; dept: Dept; wall: number; packer: number; chute: number
@@ -35,6 +37,7 @@ export const PKGS: Pkg[] = [
     dept: 'AFE' as Dept,
   })),
   { id: 'JIFFY', label: 'Jiffy bag', weight: 20, cap: 99, dept: 'SMART_PACK' },
+  { id: 'SINGLES', label: 'Singles package (not stocked)', weight: 25, cap: 99, dept: 'PACK_SINGLES' },
 ]
 export const pkgOf = (id: string) => PKGS.find((p) => p.id === id)
 export const fitting = (size: number) => PKGS.filter((p) => p.dept === 'AFE' && p.cap >= size)
@@ -55,7 +58,7 @@ export function build(o: Opts): Scenario {
   const leaks = Math.min(o.leaks, n)
   const orders: Order[] = []
   for (let k = 0; k < n; k++) {
-    const dept: Dept = k < leaks ? 'SMART_PACK' : 'AFE'
+    const dept: Dept = k < leaks ? (k % 2 === 0 ? 'SMART_PACK' : 'PACK_SINGLES') : 'AFE'
     const spot = free.pop()!
     const id = `ORD-${1000 + k}`
     const items: Item[] = Array.from({ length: 1 + rnd(4) }, (_, i) => {
@@ -63,7 +66,7 @@ export function build(o: Opts): Scenario {
       return { id: `${id}-${i + 1}`, orderId: id, sku: SKUS[rnd(SKUS.length)], size, w: size * 60 + rnd(60) }
     })
     const total = items.reduce((a, i) => a + i.size, 0)
-    const pkg = dept === 'AFE' ? fitting(total)[0].id : 'JIFFY'
+    const pkg = dept === 'AFE' ? fitting(total)[0].id : dept === 'SMART_PACK' ? 'JIFFY' : 'SINGLES'
     orders.push({ id, dept, wall: spot.wall, packer: spot.packer, chute: spot.chute, pkg, items, overflow: dept !== 'AFE' })
     // The sorter sometimes drops an item in a different chute behind the same packer.
     const base = spotIdx(spot.wall, spot.packer, 1)
