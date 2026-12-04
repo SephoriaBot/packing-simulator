@@ -1,19 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   build, fitting, pkgOf, spotIdx,
-  WALLS, PACKERS, CHUTES, TOTE_SLOTS, DUNNAGE, TOLERANCE,
-  type Scenario, type Order, type Item, type Opts, type Dept,
+  WALLS, PACKERS, CHUTES, AFE_CHUTES, DUNNAGE, TOLERANCE,
+  type Scenario, type Order, type Item,
 } from './sim'
+import { initial, tick, status, smartPackCapacity, type Controls } from './flow'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
 
-const DEFAULTS: Opts = { afeLoad: 0.6, spOrders: 160, spStations: 40, sorterErr: 0.1 }
-const NAME: Record<Dept, string> = { AFE: 'AFE', SMART_PACK: 'Smart Pack' }
 const PIC: Record<string, string> = { 'Phone case': '📱', Charger: '🔌', Mug: '☕', Notebook: '📓', Headphones: '🎧', 'Water bottle': '🥤', 'Desk lamp': '💡', Puzzle: '🧩' }
 const sum = (xs: Item[]) => xs.reduce((a, i) => a + i.w, 0)
 const label = (k: string) => k.replace(/_/g, ' ')
 const bagName = (id: string) => pkgOf(id)?.label ?? id
+const num = (n: number) => Math.round(n).toLocaleString()
 
 // Moves an item to another chute behind the same packer, or removes it if no chute is given.
 function moveItem(p: Scenario, it: Item, o: Order, chute?: number): Scenario {
@@ -29,8 +29,15 @@ function moveItem(p: Scenario, it: Item, o: Order, chute?: number): Scenario {
 }
 
 export default function App() {
-  const [opts, setOpts] = useState<Opts>(DEFAULTS)
-  const [sc, setSc] = useState<Scenario>(() => build(DEFAULTS))
+  // simulation
+  const [flow, setFlow] = useState(initial)
+  const [ctl, setCtl] = useState<Controls>({ packers: 160, spStations: 40, spArrivals: 36, floorDown: false, min99: false })
+  const [running, setRunning] = useState(false)
+  const [speed, setSpeed] = useState(5)
+  const [sorterErr, setSorterErr] = useState(0.1)
+  // pack screen
+  const [page, setPage] = useState<'pack' | 'sim'>('pack')
+  const [sc, setSc] = useState<Scenario>(() => build({ ready: initial().ready, leaks: 0, sorterErr: 0.1 }))
   const [wallId, setWallId] = useState(1)
   const [packerId, setPackerId] = useState(1)
   const [order, setOrder] = useState<Order | null>(null)
@@ -38,20 +45,24 @@ export default function App() {
   const [pkgId, setPkgId] = useState('')
   const [dun, setDun] = useState(DUNNAGE)
   const [result, setResult] = useState('')
+  const [note, setNote] = useState('')
   const [leaks, setLeaks] = useState<Leak[]>([])
   const [theme, setTheme] = useState<'day' | 'night'>('day')
   const [now, setNow] = useState(new Date())
-  const [packed, setPacked] = useState(0)
-  const [note, setNote] = useState('')
+  const [packedItems, setPackedItems] = useState(0)
   const startedAt = useRef<number | null>(null)
 
   useEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t) }, [])
+  useEffect(() => {
+    if (!running) return
+    const id = setInterval(() => setFlow((f) => { let n = f; for (let i = 0; i < speed; i++) n = tick(n, ctl); return n }), 500)
+    return () => clearInterval(id)
+  }, [running, speed, ctl])
 
   const loadLeaks = () =>
     fetch('/api/leaks').then((r) => r.json()).then((d) => setLeaks(Array.isArray(d) ? d : [])).catch(() => {})
   useEffect(() => { loadLeaks() }, [])
-
   const post = (o: Order, kind: string, detail: string) =>
     fetch('/api/leaks', {
       method: 'POST',
@@ -59,10 +70,12 @@ export default function App() {
       body: JSON.stringify({ kind, orderId: o.id, wall: o.wall, chute: o.chute, detail }),
     }).then(loadLeaks).catch(() => {})
 
-  const update = (patch: Partial<Opts>) => {
-    const next = { ...opts, ...patch }
-    setOpts(next); setSc(build(next)); setOrder(null); setResult(''); setNote('')
+  // The pack screen shows a snapshot of what the simulation looks like right now.
+  const refresh = () => {
+    setSc(build({ ready: Math.min(flow.ready, AFE_CHUTES), leaks: Math.round(flow.leaks), sorterErr }))
+    setOrder(null); setResult(''); setNote('')
   }
+  const goPack = () => { refresh(); setPage('pack') }
 
   const stationOrders = sc.orders.filter((o) => o.wall === wallId && o.packer === packerId)
   const packerSpots = sc.spots.slice(spotIdx(wallId, packerId, 1), spotIdx(wallId, packerId, 1) + CHUTES)
@@ -83,8 +96,8 @@ export default function App() {
 
   const findLeak = () => {
     const l = sc.orders.find((o) => o.dept !== 'AFE')
-    if (!l) { setNote('No Smart Pack orders landed on AFE walls in this batch.'); return }
-    setWallId(l.wall); setPackerId(l.packer); setOrder(null); setNote(`Jumped to Wall ${l.wall}, Packer ${l.packer}.`)
+    if (!l) { setNote('No Smart Pack orders on AFE chutes right now. Back up Smart Pack on the Simulation page to see some.'); return }
+    setWallId(l.wall); setPackerId(l.packer); setOrder(null); setNote('')
   }
 
   // Simulate scan: scans the next physical item sitting in this chute.
@@ -145,7 +158,7 @@ export default function App() {
     const exp = sum(order.items) + (pkgOf(order.pkg)?.weight ?? 0) + DUNNAGE
     const passes = Math.abs(actual - exp) <= TOLERANCE
     problems.forEach((p) => post(order, p.kind, `Unresolved: ${p.text}`))
-    if (passes) setPacked((n) => n + good.length)
+    if (passes) setPackedItems((n) => n + good.length)
     setResult(
       `Expected ${exp} g (allowed ${exp - TOLERANCE} to ${exp + TOLERANCE}), actual ${actual} g. ` +
         `${passes ? 'Passes.' : `Kicked out, ${Math.abs(actual - exp)} g ${actual > exp ? 'over' : 'under'}.`}` +
@@ -162,190 +175,192 @@ export default function App() {
 
   const eq = order ? equiv(order) : null
   const ready = !!order && queue.length === 0 && pkgId !== ''
-  const depts: Dept[] = ['AFE', 'SMART_PACK']
   const lastId = scanned[scanned.length - 1]
   const centerItem = queue.length ? good.find((i) => i.id === lastId) : undefined
   const done = good.filter((i) => i.id !== centerItem?.id)
   const hours = startedAt.current ? (now.getTime() - startedAt.current) / 3600000 : 0
-  const rate = packed > 0 && hours > 0 ? Math.round(packed / hours) : null
-  const leakCount = sc.orders.filter((o) => o.dept !== 'AFE').length
-  const num = (n: number) => n.toLocaleString()
+  const rate = packedItems > 0 && hours > 0 ? Math.round(packedItems / hours) : null
+  const st = status(flow, ctl)
+  const spCap = smartPackCapacity(ctl)
+  const set = (patch: Partial<Controls>) => setCtl((c) => ({ ...c, ...patch }))
 
   return (
     <div className="app">
       <header className="top">
-        <span>Rate: {rate ?? '--'} items/hr</span>
+        <span>{page === 'pack' ? `Rate: ${rate ?? '--'} items/hr` : `Simulation, minute ${flow.t}`}</span>
         <button onClick={() => setTheme(theme === 'day' ? 'night' : 'day')}>{theme === 'day' ? 'Night mode' : 'Day mode'}</button>
       </header>
+      <nav className="tabs">
+        <button className={page === 'pack' ? 'on' : ''} onClick={goPack}>Pack screen</button>
+        <button className={page === 'sim' ? 'on' : ''} onClick={() => setPage('sim')}>Simulation</button>
+      </nav>
 
-      <div className="cols">
-        <aside className="side left">
-          <h3>Chute info</h3>
-          {order ? (
-            <>
-              <p className="kv"><small>Station</small>Wall {order.wall}, Packer {order.packer}</p>
-              <p className="kv"><small>Chute</small>{order.chute}</p>
-              <p className="kv"><small>Order</small>{order.id}</p>
-              <p className="kv"><small>Scanned</small>{good.length} of {order.items.length}</p>
-            </>
-          ) : <p className="kv"><small>Pick a chute below</small></p>}
-          <h3>Your station</h3>
-          <label>Wall{' '}
-            <select value={wallId} onChange={(e) => { setWallId(Number(e.target.value)); setOrder(null) }}>
-              {Array.from({ length: WALLS }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
-            </select>
-          </label>{' '}
-          <label>Packer{' '}
-            <select value={packerId} onChange={(e) => { setPackerId(Number(e.target.value)); setOrder(null) }}>
-              {Array.from({ length: PACKERS }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
-            </select>
-          </label>
-          <h3 style={{ marginTop: 14 }}>Chutes with orders</h3>
-          {stationOrders.length === 0 && <p className="kv"><small>None right now</small></p>}
-          {stationOrders.map((o) => (
-            <button key={o.id} className={`chip ${order?.id === o.id ? 'on' : ''}`} onClick={() => open(o)}>
-              Chute {o.chute}: {o.items.length} items
-              {o.dept !== 'AFE' && <span className="tag">Smart Pack</span>}
-            </button>
-          ))}
-        </aside>
+      {page === 'pack' ? (
+        <>
+          <div className="station">
+            <label>Wall{' '}
+              <select value={wallId} onChange={(e) => { setWallId(Number(e.target.value)); setOrder(null) }}>
+                {Array.from({ length: WALLS }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+              </select>
+            </label>
+            <label>Packer{' '}
+              <select value={packerId} onChange={(e) => { setPackerId(Number(e.target.value)); setOrder(null) }}>
+                {Array.from({ length: PACKERS }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+              </select>
+            </label>
+            <button className="act alt" onClick={findLeak}>Find a leak</button>
+            <button className="act alt" onClick={refresh}>Refresh orders</button>
+            {note && <span className="warn">{note}</span>}
+          </div>
 
-        <section className="center">
-          {!order ? (
-            <p className="sub">Select a chute to start packing.</p>
-          ) : (
-            <>
-              <div className="big">{order.items.length} items</div>
-              <div className="sub">Chute {order.chute}</div>
-              <div className="pkg">Package: {bagName(order.pkg)}</div>
-
-              {order.dept !== 'AFE' && (
-                <div className="banner">
-                  <strong>Smart Pack order on an AFE wall.</strong> Pack it here in AFE material. The weight check does not change, so pick the package closest to the expected weight.
-                  <div>
-                    {fitting(orderSize(order)).slice(0, 6).map((b) => (
-                      <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.label} ({delta(order, b.id)})</button>
-                    ))}
-                  </div>
-                  <div>
-                    Dunnage:{' '}
-                    {[['None', 0], ['Light', 8], ['Normal', DUNNAGE]].map(([n, g]) => (
-                      <button key={n} className={`act ${dun === g ? '' : 'alt'}`} onClick={() => setDun(g as number)}>{n} ({g} g)</button>
-                    ))}
-                  </div>
-                  {eq && (
-                    <p>
-                      Target weight: {eq.lo} to {eq.hi} g. The system expects {eq.exp} g for a {bagName(order.pkg).toLowerCase()}.<br />
-                      At your station: {eq.items} g items + {eq.w} g {bagName(pkgId)} + {dun} g dunnage = {eq.actual} g.{' '}
-                      <strong className={eq.off ? 'warn' : 'ok'}>
-                        {eq.off ? `${eq.off} g ${eq.over ? 'over' : 'under'}, it will kick out.` : 'This will pass.'}
-                      </strong><br />
-                      {eq.maxD >= eq.minD && eq.maxD >= 0
-                        ? `Dunnage that fits with this package: ${eq.minD} to ${eq.maxD} g.`
-                        : 'No dunnage amount fits with this package. It is too heavy.'}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {centerItem && (
-                <div className="tile">
-                  <span className="pic">{PIC[centerItem.sku] ?? '📦'}</span>
-                  <strong>{centerItem.sku}</strong>
-                  <small>Scanned</small>
-                </div>
-              )}
-
-              {problems.map((p) => (
-                <div key={p.key} className="banner">
-                  <div className="warn">{p.text}</div>
-                  {p.fix && <button className="act alt" onClick={p.fix.run}>{p.fix.label}</button>}
-                </div>
+          <div className="cols">
+            <aside className="side left">
+              <h3>Chutes with orders</h3>
+              {stationOrders.length === 0 && <p className="kv"><small>None right now</small></p>}
+              {stationOrders.map((o) => (
+                <button key={o.id} className={`chip ${order?.id === o.id ? 'on' : ''}`} onClick={() => open(o)}>
+                  Chute {o.chute}: {o.items.length} items
+                  {o.dept !== 'AFE' && <span className="tag">Smart Pack</span>}
+                </button>
               ))}
-              {queue.length === 0 && problems.length === 0 && <p className="ok">All items scanned. Ready to pack.</p>}
-              {result && <p className={result.includes('Kicked out') ? 'warn' : 'ok'}>{result}</p>}
-            </>
-          )}
-        </section>
+            </aside>
 
-        <aside className="side right">
-          <h3>Completed</h3>
-          {done.length === 0 && <p className="kv"><small>No items yet</small></p>}
-          {done.map((i) => (
-            <div key={i.id} className="row"><span className="pic">{PIC[i.sku] ?? '📦'}</span>{i.sku}</div>
-          ))}
-        </aside>
-      </div>
+            <section className="center">
+              {!order ? (
+                <p className="sub">Select a chute to start packing.</p>
+              ) : (
+                <>
+                  <div className="big">{order.items.length} items</div>
+                  <div className="sub">Chute {order.chute}</div>
+                  <div className="pkg">Package: {bagName(order.pkg)}</div>
 
-      <footer className="bottom">
-        <span>{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
-        <span>
-          <button className="act alt" onClick={scan} disabled={!order || !queue.length}>Simulate scan</button>
-          <button className="act" onClick={finish} disabled={!ready}>
-            {missing.length && !queue.length ? 'Pack short' : 'Complete pack'}
-          </button>
-        </span>
-      </footer>
+                  {order.dept !== 'AFE' && (
+                    <div className="banner">
+                      <strong>Smart Pack order on an AFE wall.</strong> Pack it here in AFE material. The weight check does not change, so pick the package closest to the expected weight.
+                      <div>
+                        {fitting(orderSize(order)).slice(0, 6).map((b) => (
+                          <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.label} ({delta(order, b.id)})</button>
+                        ))}
+                      </div>
+                      <div>
+                        Dunnage:{' '}
+                        {[['None', 0], ['Light', 8], ['Normal', DUNNAGE]].map(([n, g]) => (
+                          <button key={n} className={`act ${dun === g ? '' : 'alt'}`} onClick={() => setDun(g as number)}>{n} ({g} g)</button>
+                        ))}
+                      </div>
+                      {eq && (
+                        <p>
+                          Target weight: {eq.lo} to {eq.hi} g. The system expects {eq.exp} g for a {bagName(order.pkg).toLowerCase()}.<br />
+                          At your station: {eq.items} g items + {eq.w} g {bagName(pkgId)} + {dun} g dunnage = {eq.actual} g.{' '}
+                          <strong className={eq.off ? 'warn' : 'ok'}>
+                            {eq.off ? `${eq.off} g ${eq.over ? 'over' : 'under'}, it will kick out.` : 'This will pass.'}
+                          </strong><br />
+                          {eq.maxD >= eq.minD && eq.maxD >= 0
+                            ? `Dunnage that fits with this package: ${eq.minD} to ${eq.maxD} g.`
+                            : 'No dunnage amount fits with this package. It is too heavy.'}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
-      <section className="sim">
-        <h2>Simulation controls</h2>
-        <label>
-          AFE load {Math.round(opts.afeLoad * 100)}% of chutes{' '}
-          <input type="range" min={0} max={1.2} step={0.05} value={opts.afeLoad} onChange={(e) => update({ afeLoad: Number(e.target.value) })} />
-        </label>
-        <label>
-          Smart Pack orders {opts.spOrders}{' '}
-          <input type="range" min={0} max={400} step={10} value={opts.spOrders} onChange={(e) => update({ spOrders: Number(e.target.value) })} />
-        </label>
-        <label>
-          Smart Pack stations open {opts.spStations}{' '}
-          <input type="range" min={1} max={100} value={opts.spStations} onChange={(e) => update({ spStations: Number(e.target.value) })} />
-        </label>
-        <label>
-          Sorter mistakes {Math.round(opts.sorterErr * 100)}%{' '}
-          <input type="range" min={0} max={0.5} step={0.05} value={opts.sorterErr} onChange={(e) => update({ sorterErr: Number(e.target.value) })} />
-        </label>
-        <button className="act alt" onClick={findLeak}>Find a station with a leak</button>
-        {note && <p className="ok">{note}</p>}
-        <p>{leakCount} Smart Pack orders are sitting on AFE chutes in this batch.</p>
+                  {centerItem && (
+                    <div className="tile">
+                      <span className="pic">{PIC[centerItem.sku] ?? '📦'}</span>
+                      <strong>{centerItem.sku}</strong>
+                      <small>Scanned</small>
+                    </div>
+                  )}
 
-        <h2>Capacity this batch</h2>
-        <table>
-          <thead><tr><th>Department</th><th>Orders</th><th>Capacity</th><th>Overflowed</th><th>No wall</th></tr></thead>
-          <tbody>
-            {depts.map((d) => (
-              <tr key={d}>
-                <td>{NAME[d]}</td><td>{num(sc.stats[d].orders)}</td><td>{num(sc.stats[d].capacity)}</td>
-                <td>{num(sc.stats[d].overflow)}</td><td>{num(sc.stats[d].held)}</td>
-              </tr>
+                  {problems.map((p) => (
+                    <div key={p.key} className="banner">
+                      <div className="warn">{p.text}</div>
+                      {p.fix && <button className="act alt" onClick={p.fix.run}>{p.fix.label}</button>}
+                    </div>
+                  ))}
+                  {queue.length === 0 && problems.length === 0 && <p className="ok">All items scanned. Ready to pack.</p>}
+                  {result && <p className={result.includes('Kicked out') ? 'warn' : 'ok'}>{result}</p>}
+                </>
+              )}
+            </section>
+
+            <aside className="side right">
+              <h3>Completed</h3>
+              {done.length === 0 && <p className="kv"><small>No items yet</small></p>}
+              {done.map((i) => (
+                <div key={i.id} className="row"><span className="pic">{PIC[i.sku] ?? '📦'}</span>{i.sku}</div>
+              ))}
+            </aside>
+          </div>
+
+          <footer className="bottom">
+            <span>{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+            <span>
+              <button className="act alt" onClick={scan} disabled={!order || !queue.length}>Simulate scan</button>
+              <button className="act" onClick={finish} disabled={!ready}>
+                {missing.length && !queue.length ? 'Pack short' : 'Complete pack'}
+              </button>
+            </span>
+          </footer>
+        </>
+      ) : (
+        <section className="sim">
+          <div className={`status ${st.level}`}>
+            <strong>{st.level === 'ok' ? 'Running' : st.level === 'warn' ? 'Warning' : 'Locked'}.</strong> {st.text}
+          </div>
+
+          <div className="cards">
+            <div className="card">
+              <small>Empty chutes</small><strong>{num(flow.free)}</strong>
+              <div className="meter"><div style={{ width: `${(flow.free / AFE_CHUTES) * 100}%` }} /></div>
+              <small>of {num(AFE_CHUTES)}</small>
+            </div>
+            <div className="card"><small>Waiting for items</small><strong>{num(flow.incomplete)}</strong><small>sort side</small></div>
+            <div className="card"><small>Ready to pack</small><strong>{num(flow.ready)}</strong><small>pack side</small></div>
+            <div className="card">
+              <small>Smart Pack totes</small><strong>{num(flow.tote)}</strong>
+              <div className="meter"><div style={{ width: `${Math.min(100, (flow.tote / Math.max(1, spCap)) * 100)}%` }} /></div>
+              <small>room for {num(spCap)}</small>
+            </div>
+            <div className="card"><small>Smart Pack orders on AFE chutes</small><strong>{num(flow.leaks)}</strong></div>
+          </div>
+
+          <h2>Run it</h2>
+          <div className="switches">
+            <button className="act" onClick={() => setRunning(!running)}>{running ? 'Pause' : 'Play'}</button>
+            {[1, 5, 20].map((n) => (
+              <button key={n} className={`act ${speed === n ? '' : 'alt'}`} onClick={() => setSpeed(n)}>{n} min/sec</button>
             ))}
-          </tbody>
-        </table>
-        {sc.stats.SMART_PACK.overflow > 0 && (
-          <p className="warn">
-            Smart Pack stations were full for {num(sc.stats.SMART_PACK.overflow)} orders, so they were sent to wall
-            departments. Each station holds {TOTE_SLOTS} orders, so {Math.ceil(sc.stats.SMART_PACK.overflow / TOTE_SLOTS)} more
-            station(s) would stop it.
-          </p>
-        )}
-        {sc.stats.AFE.overflow > 0 && (
-          <p className="warn">
-            AFE chutes were full for {num(sc.stats.AFE.overflow)} orders, which spilled to other wall departments.
-            That is about {Math.ceil(sc.stats.AFE.overflow / (PACKERS * CHUTES))} more AFE wall(s).
-          </p>
-        )}
-        {sc.stats.SMART_PACK.held > 0 && (
-          <p className="warn">{num(sc.stats.SMART_PACK.held)} Smart Pack orders have nowhere to go and are not being packed.</p>
-        )}
+            <button className="act alt" onClick={() => { setFlow(initial()); setRunning(false) }}>Reset</button>
+          </div>
 
-        <h2>Saved problems</h2>
-        <table>
-          <thead><tr><th>Problem</th><th>Count</th></tr></thead>
-          <tbody>
-            {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
-          </tbody>
-        </table>
-      </section>
+          <h2>What goes wrong</h2>
+          <div className="switches">
+            <button className={`act ${ctl.floorDown ? 'on' : 'alt'}`} onClick={() => set({ floorDown: !ctl.floorDown })}>Floor down: {ctl.floorDown ? 'on' : 'off'}</button>
+            <button className={`act ${ctl.min99 ? 'on' : 'alt'}`} onClick={() => set({ min99: !ctl.min99 })}>MINs 99: {ctl.min99 ? 'on' : 'off'}</button>
+          </div>
+          <label>Packers working {ctl.packers}{' '}
+            <input type="range" min={0} max={224} value={ctl.packers} onChange={(e) => set({ packers: Number(e.target.value) })} />
+          </label>
+          <label>Smart Pack stations open {ctl.spStations}{' '}
+            <input type="range" min={1} max={100} value={ctl.spStations} onChange={(e) => set({ spStations: Number(e.target.value) })} />
+          </label>
+          <label>Smart Pack totes arriving per minute {ctl.spArrivals}{' '}
+            <input type="range" min={0} max={100} value={ctl.spArrivals} onChange={(e) => set({ spArrivals: Number(e.target.value) })} />
+          </label>
+          <label>Sorter mistakes {Math.round(sorterErr * 100)}%{' '}
+            <input type="range" min={0} max={0.5} step={0.05} value={sorterErr} onChange={(e) => setSorterErr(Number(e.target.value))} />
+          </label>
+          <p><small>The rates behind this are guesses. Tell me the real ones and I will swap them in.</small></p>
+
+          <h2>Saved problems</h2>
+          <table>
+            <thead><tr><th>Problem</th><th>Count</th></tr></thead>
+            <tbody>
+              {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
+            </tbody>
+          </table>
+        </section>
+      )}
     </div>
   )
 }
