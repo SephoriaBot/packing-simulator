@@ -4,7 +4,7 @@ import {
   WALLS, PACKERS, CHUTES, AFE_CHUTES, DUNNAGE, TOLERANCE,
   type Scenario, type Order, type Item,
 } from './sim'
-import { initial, tick, status, smartPackCapacity, type Controls } from './flow'
+import { initial, tick, status, smartPackCapacity, MAX_PACKERS, PPW_LIMIT, type Controls } from './flow'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
@@ -31,7 +31,7 @@ function moveItem(p: Scenario, it: Item, o: Order, chute?: number): Scenario {
 export default function App() {
   // simulation
   const [flow, setFlow] = useState(initial)
-  const [ctl, setCtl] = useState<Controls>({ packers: 160, spStations: 40, spArrivals: 36, floorDown: false, min99: false })
+  const [ctl, setCtl] = useState<Controls>({ packers: 98, spStations: 12, spArrivals: 2.8, floorDown: false, min99: false })
   const [running, setRunning] = useState(false)
   const [speed, setSpeed] = useState(5)
   const [sorterErr, setSorterErr] = useState(0.1)
@@ -72,7 +72,7 @@ export default function App() {
 
   // The pack screen shows a snapshot of what the simulation looks like right now.
   const refresh = () => {
-    setSc(build({ ready: Math.min(flow.ready, AFE_CHUTES), leaks: Math.round(flow.leaks), sorterErr }))
+    setSc(build({ ready: Math.round(Math.min(flow.ready, AFE_CHUTES)), leaks: Math.round(flow.leaks), sorterErr }))
     setOrder(null); setResult(''); setNote('')
   }
   const goPack = () => { refresh(); setPage('pack') }
@@ -338,19 +338,19 @@ export default function App() {
             <button className={`act ${ctl.floorDown ? 'on' : 'alt'}`} onClick={() => set({ floorDown: !ctl.floorDown })}>Floor down: {ctl.floorDown ? 'on' : 'off'}</button>
             <button className={`act ${ctl.min99 ? 'on' : 'alt'}`} onClick={() => set({ min99: !ctl.min99 })}>MINs 99: {ctl.min99 ? 'on' : 'off'}</button>
           </div>
-          <label>Packers working {ctl.packers}{' '}
-            <input type="range" min={0} max={224} value={ctl.packers} onChange={(e) => set({ packers: Number(e.target.value) })} />
+          <label>Packers working {ctl.packers} of {MAX_PACKERS}{' '}
+            <input type="range" min={0} max={MAX_PACKERS} value={ctl.packers} onChange={(e) => set({ packers: Number(e.target.value) })} />
           </label>
           <label>Smart Pack stations open {ctl.spStations}{' '}
-            <input type="range" min={1} max={100} value={ctl.spStations} onChange={(e) => set({ spStations: Number(e.target.value) })} />
+            <input type="range" min={1} max={30} value={ctl.spStations} onChange={(e) => set({ spStations: Number(e.target.value) })} />
           </label>
-          <label>Smart Pack totes arriving per minute {ctl.spArrivals}{' '}
-            <input type="range" min={0} max={100} value={ctl.spArrivals} onChange={(e) => set({ spArrivals: Number(e.target.value) })} />
+          <label>Smart Pack totes arriving per minute {ctl.spArrivals.toFixed(1)}{' '}
+            <input type="range" min={0} max={6} step={0.1} value={ctl.spArrivals} onChange={(e) => set({ spArrivals: Number(e.target.value) })} />
           </label>
           <label>Sorter mistakes {Math.round(sorterErr * 100)}%{' '}
             <input type="range" min={0} max={0.5} step={0.05} value={sorterErr} onChange={(e) => setSorterErr(Number(e.target.value))} />
           </label>
-          <p><small>The rates behind this are guesses. Tell me the real ones and I will swap them in.</small></p>
+          <p><small>Pace, stations and Smart Pack volume come from your estimates. Pick speed, sort speed and Smart Pack stations are still guesses. Preferred staffing is 98 packers, and AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
 
           <h2>Saved problems</h2>
           <table>
