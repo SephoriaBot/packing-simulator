@@ -4,7 +4,7 @@ import {
   WALLS, PACKERS, CHUTES, AFE_CHUTES, DUNNAGE, TOLERANCE,
   type Scenario, type Order, type Item,
 } from './sim'
-import { initial, tick, status, smartPackCapacity, MAX_PACKERS, PPW_LIMIT, type Controls } from './flow'
+import { initial, tick, status, forecast, smartPackCapacity, MAX_PACKERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
@@ -36,7 +36,8 @@ export default function App() {
   const [speed, setSpeed] = useState(5)
   const [sorterErr, setSorterErr] = useState(0.1)
   // pack screen
-  const [page, setPage] = useState<'pack' | 'sim'>('pack')
+  const [page, setPage] = useState<'pack' | 'sim' | 'predict'>('pack')
+  const [pin, setPin] = useState({ incomplete: 300, ready: 400, tote: 20, packers: 98, spStations: 12, spArrivals: 2.8, floorDown: false, min99: false })
   const [sc, setSc] = useState<Scenario>(() => build({ ready: initial().ready, leaks: 0, sorterErr: 0.1 }))
   const [wallId, setWallId] = useState(1)
   const [packerId, setPackerId] = useState(1)
@@ -184,6 +185,27 @@ export default function App() {
   const spCap = smartPackCapacity(ctl)
   const set = (patch: Partial<Controls>) => setCtl((c) => ({ ...c, ...patch }))
 
+  // Predict page: run the model forward from numbers typed in, and compare fixes.
+  const copyFromSim = () =>
+    setPin({ incomplete: Math.round(flow.incomplete), ready: Math.round(flow.ready), tote: Math.round(flow.tote), packers: ctl.packers, spStations: ctl.spStations, spArrivals: ctl.spArrivals, floorDown: ctl.floorDown, min99: ctl.min99 })
+  const pnum = (k: 'incomplete' | 'ready' | 'tote' | 'packers' | 'spStations' | 'spArrivals') => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setPin((p) => ({ ...p, [k]: Math.max(0, Number(e.target.value) || 0) }))
+  const pflow = (): Flow => ({ t: 0, free: Math.max(0, AFE_CHUTES - pin.incomplete - pin.ready), incomplete: pin.incomplete, ready: pin.ready, tote: pin.tote, leaks: 0, packed: 0, diverted: 0, held: 0 })
+  const pctl: Controls = { packers: pin.packers, spStations: pin.spStations, spArrivals: pin.spArrivals, floorDown: pin.floorDown, min99: pin.min99 }
+  const options: { name: string; plan?: Plan }[] = [
+    { name: 'Do nothing' },
+    { name: 'Add 10 packers now', plan: { at: 0, patch: { packers: Math.min(MAX_PACKERS, pin.packers + 10) } } },
+    { name: 'Start MINs 99 now', plan: { at: 0, patch: { min99: true } } },
+    { name: 'Start MINs 99 in 30 min', plan: { at: 30, patch: { min99: true } } },
+    { name: 'Open 4 more Smart Pack stations', plan: { at: 0, patch: { spStations: pin.spStations + 4 } } },
+  ]
+  const rows = page === 'predict' ? options.map((o) => ({ ...o, fc: forecast(pflow(), pctl, o.plan) })) : []
+  const base = rows[0]?.fc
+  const lockKey = (r: (typeof rows)[number]) => r.fc.lockIn ?? Infinity
+  const best = rows.length ? [...rows.slice(1)].sort((a, b) => lockKey(b) - lockKey(a) || a.fc.held - b.fc.held || a.fc.diverted - b.fc.diverted)[0] : undefined
+  const needsHelp = !!base && (base.lockIn !== null || base.warnIn !== null || base.diverted > 0)
+  const mins = (n: number | null) => (n === null ? 'None in 4 h' : `${n} min`)
+
   return (
     <div className="app">
       <header className="top">
@@ -193,6 +215,7 @@ export default function App() {
       <nav className="tabs">
         <button className={page === 'pack' ? 'on' : ''} onClick={goPack}>Pack screen</button>
         <button className={page === 'sim' ? 'on' : ''} onClick={() => setPage('sim')}>Simulation</button>
+        <button className={page === 'predict' ? 'on' : ''} onClick={() => setPage('predict')}>Predict</button>
       </nav>
 
       {page === 'pack' ? (
@@ -302,7 +325,7 @@ export default function App() {
             </span>
           </footer>
         </>
-      ) : (
+      ) : page === 'sim' ? (
         <section className="sim">
           <div className={`status ${st.level}`}>
             <strong>{st.level === 'ok' ? 'Running' : st.level === 'warn' ? 'Warning' : 'Locked'}.</strong> {st.text}
@@ -359,6 +382,63 @@ export default function App() {
               {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
             </tbody>
           </table>
+        </section>
+      ) : (
+        <section className="sim">
+          <h2>Right now</h2>
+          <p><small>Type in the current numbers, or copy them from the simulation. Empty chutes are worked out for you.</small></p>
+          <button className="act alt" onClick={copyFromSim}>Copy from simulation</button>
+          {([
+            ['incomplete', 'Waiting for items'],
+            ['ready', 'Ready to pack'],
+            ['tote', 'Smart Pack totes waiting'],
+            ['packers', `Packers working (of ${MAX_PACKERS})`],
+            ['spStations', 'Smart Pack stations open'],
+            ['spArrivals', 'Smart Pack totes arriving per minute'],
+          ] as const).map(([k, text]) => (
+            <label key={k}>{text}{' '}
+              <input type="number" inputMode="decimal" min={0} step={k === 'spArrivals' ? 0.1 : 1} value={pin[k]} onChange={pnum(k)} style={{ width: 90 }} />
+            </label>
+          ))}
+          <div className="switches">
+            <button className={`act ${pin.floorDown ? 'on' : 'alt'}`} onClick={() => setPin((p) => ({ ...p, floorDown: !p.floorDown }))}>Floor down: {pin.floorDown ? 'on' : 'off'}</button>
+            <button className={`act ${pin.min99 ? 'on' : 'alt'}`} onClick={() => setPin((p) => ({ ...p, min99: !p.min99 }))}>MINs 99: {pin.min99 ? 'on' : 'off'}</button>
+          </div>
+          {pin.incomplete + pin.ready > AFE_CHUTES && <p className="warn">Those add up to more than the {num(AFE_CHUTES)} chutes AFE has.</p>}
+
+          {base && (
+            <>
+              <div className={`status ${base.lockIn !== null ? 'lock' : base.warnIn !== null ? 'warn' : ''}`}>
+                <strong>At this pace:</strong>{' '}
+                {base.lockIn !== null
+                  ? `${base.lockText} It locks in about ${base.lockIn} minutes.`
+                  : base.warnIn !== null
+                    ? `No lock in the next 4 hours, but a warning in about ${base.warnIn} minutes.`
+                    : 'No lock or warning in the next 4 hours.'}
+                {base.leaksIn !== null && ` Smart Pack orders start going to AFE in about ${base.leaksIn} minutes.`}
+              </div>
+
+              <h2>Compare fixes</h2>
+              <table>
+                <thead><tr><th>Option</th><th>Lock in</th><th>Sent to AFE</th><th>Held back</th></tr></thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.name} style={r === best && needsHelp ? { fontWeight: 700 } : undefined}>
+                      <td>{r.name}</td><td>{mins(r.fc.lockIn)}</td><td>{num(r.fc.diverted)}</td><td>{num(r.fc.held)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {best && needsHelp && (
+                <p className="ok">
+                  Best here: {best.name}.{best.fc.held > 0 && ` It holds back about ${num(best.fc.held)} orders over 4 hours, but keeps chutes from locking.`}
+                </p>
+              )}
+              <p><small>Held back is work pick could not send. Orders held by MINs 99 can go out again when things clear. Orders stuck in locked chutes cannot move until their items arrive.</small></p>
+              {!needsHelp && <p className="ok">Nothing needs fixing at these numbers.</p>}
+              <p><small>This is only as accurate as the numbers you type in and the model's guesses. Use it to compare options, not as an exact clock.</small></p>
+            </>
+          )}
         </section>
       )}
     </div>
