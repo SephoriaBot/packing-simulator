@@ -16,6 +16,7 @@ export type Flow = {
   held: number // orders pick wanted to send but could not (MINs 99 or no free chute), in total
 }
 export type Controls = {
+  itemsPerOrder: number // orders are usually several items; sorters and inductors handle one item at a time
   packers: number
   spStations: number
   spArrivals: number
@@ -34,7 +35,6 @@ export const PPW_LIMIT = 60 // packable per wall that AFE rarely goes above at p
 const READY_LIMIT = PPW_LIMIT * WALLS
 const PICK_RATE = 55 // new orders pick sends to AFE per minute (guess)
 export const MAX_SORTERS = 28 // two per wall
-const ITEMS_PER_ORDER = 2.5
 const SP_RATE = 0.15 // totes one Smart Pack station finishes per minute (about 100 an hour across 12)
 const LEAK_STAY = 0.8 // share of diverted orders still sitting on AFE chutes a minute later
 
@@ -42,12 +42,12 @@ export const initial = (): Flow => ({ t: 0, free: AFE_CHUTES - 700, incomplete: 
 export const smartPackCapacity = (c: Controls) => c.spStations * TOTE_SLOTS
 
 export function tick(f: Flow, c: Controls): Flow {
-  const packed = Math.min(f.ready, Math.round((c.packers * c.packerRate) / 60 / ITEMS_PER_ORDER))
+  const packed = Math.min(f.ready, Math.round((c.packers * c.packerRate) / 60 / c.itemsPerOrder))
   const freeNow = f.free + packed
   // Full pack walls slow the rebinners (sorters) down. A floor going down stops them.
   const pressure = f.ready > READY_LIMIT ? 0.5 : 1
   // Inductors and sorters feed the chutes. Whichever is slower caps how many orders finish each minute.
-  const sortCapacity = Math.min((c.sorters * c.sorterRate) / 60 / ITEMS_PER_ORDER, (c.inductors * c.inductorRate) / 60 / ITEMS_PER_ORDER)
+  const sortCapacity = Math.min((c.sorters * c.sorterRate) / 60 / c.itemsPerOrder, (c.inductors * c.inductorRate) / 60 / c.itemsPerOrder)
   const done = c.floorDown ? 0 : Math.min(f.incomplete, sortCapacity * pressure)
   // MINs 99: pick only sends closers, so no new orders take chutes.
   const release = c.min99 ? 0 : Math.min(PICK_RATE, freeNow)
@@ -113,3 +113,11 @@ export function forecast(start: Flow, controls: Controls, plan?: Plan, horizon =
   out.held = Math.round(f.held - start.held)
   return out
 }
+
+// How many orders per minute each step can handle, given its items-per-hour speed.
+export const speeds = (c: Controls) => ({
+  pick: PICK_RATE,
+  inductors: (c.inductors * c.inductorRate) / 60 / c.itemsPerOrder,
+  sorters: (c.sorters * c.sorterRate) / 60 / c.itemsPerOrder,
+  packers: (c.packers * c.packerRate) / 60 / c.itemsPerOrder,
+})
