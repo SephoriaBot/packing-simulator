@@ -49,7 +49,7 @@
       .sim label { display:block; margin:6px 0; }
       table { width:100%; border-collapse:collapse; font-size:.9rem; }
       td, th { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); }
-      .tabs { display:flex; gap:8px; padding:8px 16px; border-bottom:1px solid var(--line); }
+      .tabs { display:flex; flex-wrap:wrap; gap:8px; padding:8px 16px; border-bottom:1px solid var(--line); }
       .tabs button { background:var(--bg); color:var(--accent); border:2px solid var(--accent); border-radius:6px; padding:8px 16px; font:inherit; font-weight:600; cursor:pointer; }
       .tabs button.on { background:var(--accent); color:var(--on); }
       .station { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--line); }
@@ -63,6 +63,7 @@
       .meter { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin-top:6px; }
       .meter div { height:100%; background:var(--accent); }
       .switches { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
+      .choice { display:block; width:100%; text-align:left; margin:6px 0; padding:16px; font-size:1.05rem; }
       button.on { background:var(--accent); color:var(--on); }
       @media (max-width: 720px) {
         .cols { grid-template-columns:1fr; }
