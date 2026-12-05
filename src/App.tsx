@@ -4,10 +4,34 @@ import {
   WALLS, PACKERS, CHUTES, AFE_CHUTES, DUNNAGE, TOLERANCE,
   type Scenario, type Order, type Item,
 } from './sim'
-import { initial, tick, status, forecast, smartPackCapacity, MAX_PACKERS, MAX_SORTERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
+import { LogLeak, LeakReport } from './Leaks'
+import { initial, tick, status, forecast, speeds, smartPackCapacity, MAX_PACKERS, MAX_SORTERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
+
+const DEFAULT_CTL: Controls = { itemsPerOrder: 2.5, packers: 60, packerRate: 150, spStations: 12, spArrivals: 2.8, sorters: 28, sorterRate: 300, inductors: 10, inductorRate: 900, floorDown: false, min99: false }
+type Pin = Controls & { incomplete: number; ready: number; tote: number }
+type Num = Exclude<keyof Pin, 'floorDown' | 'min99'>
+// [key, label, min, max, step]
+const SLIDERS: [Exclude<keyof Controls, 'floorDown' | 'min99'>, string, number, number, number][] = [
+  ['packers', `Packers working (of ${MAX_PACKERS})`, 0, MAX_PACKERS, 1],
+  ['packerRate', 'Packer speed (items per hour)', 60, 300, 10],
+  ['sorters', `Sorters working (of ${MAX_SORTERS})`, 0, MAX_SORTERS, 1],
+  ['sorterRate', 'Sorter speed (items per hour, one item at a time)', 100, 400, 10],
+  ['inductors', 'Inductors working', 0, 30, 1],
+  ['inductorRate', 'Inductor speed (items per hour)', 800, 1000, 10],
+  ['spStations', 'Tote stations open (Smart Pack and Pack Singles)', 1, 30, 1],
+  ['spArrivals', 'Tote orders arriving per minute', 0, 6, 0.1],
+  ['itemsPerOrder', 'Items in an average order', 1, 6, 0.5],
+]
+const SCENARIOS: { name: string; patch: Partial<Controls> }[] = [
+  { name: 'Normal day', patch: {} },
+  { name: 'Floor goes down', patch: { floorDown: true } },
+  { name: 'Short on packers', patch: { packers: 35 } },
+  { name: 'Short on sorters', patch: { sorters: 18 } },
+  { name: 'Smart Pack backed up', patch: { spArrivals: 4.6, spStations: 8 } },
+]
 
 const PIC: Record<string, string> = { 'Phone case': '📱', Charger: '🔌', Mug: '☕', Notebook: '📓', Headphones: '🎧', 'Water bottle': '🥤', 'Desk lamp': '💡', Puzzle: '🧩' }
 const sum = (xs: Item[]) => xs.reduce((a, i) => a + i.w, 0)
@@ -31,13 +55,13 @@ function moveItem(p: Scenario, it: Item, o: Order, chute?: number): Scenario {
 export default function App() {
   // simulation
   const [flow, setFlow] = useState(initial)
-  const [ctl, setCtl] = useState<Controls>({ packers: 60, packerRate: 150, spStations: 12, spArrivals: 2.8, sorters: 28, sorterRate: 300, inductors: 10, inductorRate: 900, floorDown: false, min99: false })
+  const [ctl, setCtl] = useState<Controls>(DEFAULT_CTL)
   const [running, setRunning] = useState(false)
   const [speed, setSpeed] = useState(5)
   const [sorterErr, setSorterErr] = useState(0.1)
   // pack screen
-  const [page, setPage] = useState<'pack' | 'sim' | 'predict'>('pack')
-  const [pin, setPin] = useState({ incomplete: 300, ready: 400, tote: 20, packers: 60, packerRate: 150, spStations: 12, spArrivals: 2.8, sorters: 28, sorterRate: 300, inductors: 10, inductorRate: 900, floorDown: false, min99: false })
+  const [page, setPage] = useState<'log' | 'report' | 'pack' | 'sim' | 'predict'>('log')
+  const [pin, setPin] = useState<Pin>({ ...DEFAULT_CTL, incomplete: 300, ready: 400, tote: 20 })
   const [sc, setSc] = useState<Scenario>(() => build({ ready: initial().ready, leaks: 0, sorterErr: 0.1 }))
   const [wallId, setWallId] = useState(1)
   const [packerId, setPackerId] = useState(1)
@@ -187,13 +211,17 @@ export default function App() {
   const spCap = smartPackCapacity(ctl)
   const set = (patch: Partial<Controls>) => setCtl((c) => ({ ...c, ...patch }))
 
+  const runScenario = (patch: Partial<Controls>) => {
+    setCtl({ ...DEFAULT_CTL, ...patch }); setFlow(initial()); setSpeed(5); setRunning(true)
+  }
+
   // Predict page: run the model forward from numbers typed in, and compare fixes.
   const copyFromSim = () =>
-    setPin({ incomplete: Math.round(flow.incomplete), ready: Math.round(flow.ready), tote: Math.round(flow.tote), packers: ctl.packers, packerRate: ctl.packerRate, spStations: ctl.spStations, spArrivals: ctl.spArrivals, sorters: ctl.sorters, sorterRate: ctl.sorterRate, inductors: ctl.inductors, inductorRate: ctl.inductorRate, floorDown: ctl.floorDown, min99: ctl.min99 })
-  const pnum = (k: 'incomplete' | 'ready' | 'tote' | 'packers' | 'spStations' | 'spArrivals' | 'sorters' | 'sorterRate' | 'packerRate' | 'inductors' | 'inductorRate') => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setPin({ ...ctl, incomplete: Math.round(flow.incomplete), ready: Math.round(flow.ready), tote: Math.round(flow.tote) })
+  const pnum = (k: Num) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setPin((p) => ({ ...p, [k]: Math.max(0, Number(e.target.value) || 0) }))
   const pflow = (): Flow => ({ t: 0, free: Math.max(0, AFE_CHUTES - pin.incomplete - pin.ready), incomplete: pin.incomplete, ready: pin.ready, tote: pin.tote, leaks: 0, packed: 0, diverted: 0, held: 0 })
-  const pctl: Controls = { packers: pin.packers, packerRate: pin.packerRate, spStations: pin.spStations, spArrivals: pin.spArrivals, sorters: pin.sorters, sorterRate: pin.sorterRate, inductors: pin.inductors, inductorRate: pin.inductorRate, floorDown: pin.floorDown, min99: pin.min99 }
+  const pctl: Controls = { itemsPerOrder: pin.itemsPerOrder, packers: pin.packers, packerRate: pin.packerRate, spStations: pin.spStations, spArrivals: pin.spArrivals, sorters: pin.sorters, sorterRate: pin.sorterRate, inductors: pin.inductors, inductorRate: pin.inductorRate, floorDown: pin.floorDown, min99: pin.min99 }
   const options: { name: string; plan?: Plan }[] = [
     { name: 'Do nothing' },
     { name: 'Add 10 packers now', plan: { at: 0, patch: { packers: Math.min(MAX_PACKERS, pin.packers + 10) } } },
@@ -212,16 +240,22 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <span>{page === 'pack' ? `Rate: ${rate ?? '--'} items/hr` : `Simulation, minute ${flow.t}`}</span>
+        <span>{page === 'pack' ? `Rate: ${rate ?? '--'} items/hr` : page === 'sim' ? `Simulation, minute ${flow.t}` : page === 'predict' ? 'Predict' : 'Leak tracker'}</span>
         <button onClick={() => setTheme(theme === 'day' ? 'night' : 'day')}>{theme === 'day' ? 'Night mode' : 'Day mode'}</button>
       </header>
       <nav className="tabs">
+        <button className={page === 'log' ? 'on' : ''} onClick={() => setPage('log')}>Log a leak</button>
+        <button className={page === 'report' ? 'on' : ''} onClick={() => setPage('report')}>Leak report</button>
         <button className={page === 'pack' ? 'on' : ''} onClick={goPack}>Pack screen</button>
         <button className={page === 'sim' ? 'on' : ''} onClick={() => setPage('sim')}>Simulation</button>
         <button className={page === 'predict' ? 'on' : ''} onClick={() => setPage('predict')}>Predict</button>
       </nav>
 
-      {page === 'pack' ? (
+      {page === 'log' ? (
+        <LogLeak />
+      ) : page === 'report' ? (
+        <LeakReport />
+      ) : page === 'pack' ? (
         <>
           <div className="station">
             <label>Wall{' '}
@@ -253,7 +287,10 @@ export default function App() {
 
             <section className="center">
               {!order ? (
-                <p className="sub">Select a chute to start packing.</p>
+                <div>
+                  <p className="sub">How to use this screen</p>
+                  <p>1. Tap Find a leak.<br />2. Tap the chute with the orange tag on the left.<br />3. Press Simulate scan until the chute is empty.<br />4. If it is a leak, pick a package. Then press Complete pack.</p>
+                </div>
               ) : (
                 <>
                   <div className="big">{order.items.length} items</div>
@@ -330,6 +367,13 @@ export default function App() {
         </>
       ) : page === 'sim' ? (
         <section className="sim">
+          <p>This page runs a pretend day at AFE. Tap a scenario to start it. The bar turns red when chutes lock.</p>
+          <div className="switches">
+            {SCENARIOS.map((sc2) => (
+              <button key={sc2.name} className="act alt" onClick={() => runScenario(sc2.patch)}>{sc2.name}</button>
+            ))}
+          </div>
+
           <div className={`status ${st.level}`}>
             <strong>{st.level === 'ok' ? 'Running' : st.level === 'warn' ? 'Warning' : 'Locked'}.</strong> {st.text}
           </div>
@@ -338,19 +382,18 @@ export default function App() {
             <div className="card">
               <small>Empty chutes</small><strong>{num(flow.free)}</strong>
               <div className="meter"><div style={{ width: `${(flow.free / AFE_CHUTES) * 100}%` }} /></div>
-              <small>of {num(AFE_CHUTES)}</small>
+              <small>of {num(AFE_CHUTES)}, one order each</small>
             </div>
-            <div className="card"><small>Waiting for items</small><strong>{num(flow.incomplete)}</strong><small>sort side</small></div>
-            <div className="card"><small>Ready to pack</small><strong>{num(flow.ready)}</strong><small>pack side</small></div>
+            <div className="card"><small>Orders waiting for items</small><strong>{num(flow.incomplete)}</strong><small>sort side</small></div>
+            <div className="card"><small>Orders ready to pack</small><strong>{num(flow.ready)}</strong><small>pack side</small></div>
             <div className="card">
               <small>Tote orders waiting</small><strong>{num(flow.tote)}</strong>
               <div className="meter"><div style={{ width: `${Math.min(100, (flow.tote / Math.max(1, spCap)) * 100)}%` }} /></div>
               <small>room for {num(spCap)}</small>
             </div>
-            <div className="card"><small>Tote orders on AFE chutes</small><strong>{num(flow.leaks)}</strong></div>
+            <div className="card"><small>Tote orders on AFE chutes</small><strong>{num(flow.leaks)}</strong><small>the leaks</small></div>
           </div>
 
-          <h2>Run it</h2>
           <div className="switches">
             <button className="act" onClick={() => setRunning(!running)}>{running ? 'Pause' : 'Play'}</button>
             {[1, 5, 20].map((n) => (
@@ -358,75 +401,76 @@ export default function App() {
             ))}
             <button className="act alt" onClick={() => { setFlow(initial()); setRunning(false) }}>Reset</button>
           </div>
-
-          <h2>What goes wrong</h2>
           <div className="switches">
             <button className={`act ${ctl.floorDown ? 'on' : 'alt'}`} onClick={() => set({ floorDown: !ctl.floorDown })}>Floor down: {ctl.floorDown ? 'on' : 'off'}</button>
             <button className={`act ${ctl.min99 ? 'on' : 'alt'}`} onClick={() => set({ min99: !ctl.min99 })}>MINs 99: {ctl.min99 ? 'on' : 'off'}</button>
           </div>
-          <label>Packers working {ctl.packers} of {MAX_PACKERS}{' '}
-            <input type="range" min={0} max={MAX_PACKERS} value={ctl.packers} onChange={(e) => set({ packers: Number(e.target.value) })} />
-          </label>
-          <label>Packer speed {ctl.packerRate} items/hr{' '}
-            <input type="range" min={60} max={300} step={10} value={ctl.packerRate} onChange={(e) => set({ packerRate: Number(e.target.value) })} />
-          </label>
-          <label>Tote stations open (Smart Pack and Pack Singles) {ctl.spStations}{' '}
-            <input type="range" min={1} max={30} value={ctl.spStations} onChange={(e) => set({ spStations: Number(e.target.value) })} />
-          </label>
-          <label>Tote orders arriving per minute {ctl.spArrivals.toFixed(1)}{' '}
-            <input type="range" min={0} max={6} step={0.1} value={ctl.spArrivals} onChange={(e) => set({ spArrivals: Number(e.target.value) })} />
-          </label>
-          <label>Sorters working {ctl.sorters}{' '}
-            <input type="range" min={0} max={MAX_SORTERS} value={ctl.sorters} onChange={(e) => set({ sorters: Number(e.target.value) })} />
-          </label>
-          <label>Sorter speed {ctl.sorterRate} items/hr{' '}
-            <input type="range" min={100} max={400} step={10} value={ctl.sorterRate} onChange={(e) => set({ sorterRate: Number(e.target.value) })} />
-          </label>
-          <label>Inductors working {ctl.inductors}{' '}
-            <input type="range" min={0} max={30} value={ctl.inductors} onChange={(e) => set({ inductors: Number(e.target.value) })} />
-          </label>
-          <label>Inductor speed {ctl.inductorRate} items/hr{' '}
-            <input type="range" min={800} max={1000} step={10} value={ctl.inductorRate} onChange={(e) => set({ inductorRate: Number(e.target.value) })} />
-          </label>
-          <label>Sorter mistakes {Math.round(sorterErr * 100)}%{' '}
-            <input type="range" min={0} max={0.5} step={0.05} value={sorterErr} onChange={(e) => setSorterErr(Number(e.target.value))} />
-          </label>
-          <p><small>Pace, stations, sorter speed and tote volume come from your estimates. Pick speed, sorter headcount and tote stations are still guesses. Smart Pack and Pack Singles share one queue here, and leaks are split evenly. Staffing is not always full, so packers and rates start lower than the 98 preferred. AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
 
-          <h2>Saved problems</h2>
+          <h2>How fast each step is</h2>
+          <p><small>Orders per minute. A step slower than the others holds everything up. Orders are several items, but sorters and inductors handle one item at a time.</small></p>
           <table>
-            <thead><tr><th>Problem</th><th>Count</th></tr></thead>
             <tbody>
-              {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
+              {(['pick', 'inductors', 'sorters', 'packers'] as const).map((k) => {
+                const sp = speeds(ctl)
+                const slowest = (['inductors', 'sorters', 'packers'] as const).reduce((a, b) => (sp[a] <= sp[b] ? a : b))
+                return (
+                  <tr key={k} style={k === slowest ? { fontWeight: 700 } : undefined}>
+                    <td>{{ pick: 'Pick sends', inductors: 'Inductors', sorters: 'Sorters', packers: 'Packers' }[k]}</td>
+                    <td>{sp[k].toFixed(0)} orders/min{k === slowest ? ' (slowest)' : ''}</td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
+
+          <details>
+            <summary><strong>Advanced settings</strong></summary>
+            {SLIDERS.map(([k, text, min, max, step]) => (
+              <label key={k}>{text} {Number(ctl[k]).toFixed(step < 1 ? 1 : 0)}{' '}
+                <input type="range" min={min} max={max} step={step} value={Number(ctl[k])} onChange={(e) => set({ [k]: Number(e.target.value) })} />
+              </label>
+            ))}
+            <label>Sorter mistakes {Math.round(sorterErr * 100)}% of items{' '}
+              <input type="range" min={0} max={0.5} step={0.05} value={sorterErr} onChange={(e) => setSorterErr(Number(e.target.value))} />
+            </label>
+            <p><small>Pace, stations, sorter and inductor speed, and tote volume come from your estimates. Pick speed, headcounts and tote stations are guesses. Smart Pack and Pack Singles share one queue here, and leaks are split evenly. AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
+          </details>
+
+          <details>
+            <summary><strong>Saved problems</strong></summary>
+            <table>
+              <thead><tr><th>Problem</th><th>Count</th></tr></thead>
+              <tbody>
+                {history.map(([k, n]) => <tr key={k}><td>{label(k)}</td><td>{n}</td></tr>)}
+              </tbody>
+            </table>
+          </details>
         </section>
       ) : (
         <section className="sim">
-          <h2>Right now</h2>
-          <p><small>Type in the current numbers, or copy them from the simulation. Empty chutes are worked out for you.</small></p>
+          <p>Type in how things look right now. The page forecasts when chutes would lock and which fix helps most.</p>
           <button className="act alt" onClick={copyFromSim}>Copy from simulation</button>
           {([
-            ['incomplete', 'Waiting for items'],
-            ['ready', 'Ready to pack'],
+            ['incomplete', 'Orders waiting for items'],
+            ['ready', 'Orders ready to pack'],
             ['tote', 'Tote orders waiting (Smart Pack and Pack Singles)'],
-            ['packers', `Packers working (of ${MAX_PACKERS})`],
-            ['packerRate', 'Packer speed (items per hour)'],
-            ['spStations', 'Tote stations open'],
-            ['spArrivals', 'Tote orders arriving per minute'],
-            ['sorters', 'Sorters working'],
-            ['sorterRate', 'Sorter speed (items per hour, 400 is good)'],
-            ['inductors', 'Inductors working'],
-            ['inductorRate', 'Inductor speed (items per hour, 800 to 1000)'],
           ] as const).map(([k, text]) => (
             <label key={k}>{text}{' '}
-              <input type="number" inputMode="decimal" min={0} step={k === 'spArrivals' ? 0.1 : 1} value={pin[k]} onChange={pnum(k)} style={{ width: 90 }} />
+              <input type="number" inputMode="numeric" min={0} value={pin[k]} onChange={pnum(k)} style={{ width: 90 }} />
             </label>
           ))}
           <div className="switches">
             <button className={`act ${pin.floorDown ? 'on' : 'alt'}`} onClick={() => setPin((p) => ({ ...p, floorDown: !p.floorDown }))}>Floor down: {pin.floorDown ? 'on' : 'off'}</button>
             <button className={`act ${pin.min99 ? 'on' : 'alt'}`} onClick={() => setPin((p) => ({ ...p, min99: !p.min99 }))}>MINs 99: {pin.min99 ? 'on' : 'off'}</button>
           </div>
+          <details>
+            <summary><strong>Staffing and speeds</strong></summary>
+            {SLIDERS.map(([k, text, , , step]) => (
+              <label key={k}>{text}{' '}
+                <input type="number" inputMode="decimal" min={0} step={step} value={pin[k]} onChange={pnum(k as Num)} style={{ width: 90 }} />
+              </label>
+            ))}
+          </details>
           {pin.incomplete + pin.ready > AFE_CHUTES && <p className="warn">Those add up to more than the {num(AFE_CHUTES)} chutes AFE has.</p>}
 
           {base && (
@@ -457,7 +501,7 @@ export default function App() {
                   Best here: {best.name}.{best.fc.held > 0 && ` It holds back about ${num(best.fc.held)} orders over 4 hours, but keeps chutes from locking.`}
                 </p>
               )}
-              <p><small>Held back is work pick could not send. Orders held by MINs 99 can go out again when things clear. Orders stuck in locked chutes cannot move until their items arrive.</small></p>
+              <p><small>Held back is orders pick could not send. Orders held by MINs 99 can go out again when things clear. Orders stuck in locked chutes cannot move until their items arrive.</small></p>
               {!needsHelp && <p className="ok">Nothing needs fixing at these numbers.</p>}
               <p><small>This is only as accurate as the numbers you type in and the model's guesses. Use it to compare options, not as an exact clock.</small></p>
             </>
