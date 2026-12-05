@@ -1,20 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  build, fitting, pkgOf, spotIdx, DEPT_NAME, REPLACE_SECONDS,
+  build, fitting, pkgOf, spotIdx, leakKickoutRate, DEPT_NAME, REPLACE_SECONDS,
   WALLS, PACKERS, CHUTES, AFE_CHUTES, DUNNAGE, TOLERANCE,
   type Scenario, type Order, type Item,
 } from './sim'
 import { LogLeak, LeakReport } from './Leaks'
-import { initial, tick, status, forecast, speeds, smartPackCapacity, MAX_PACKERS, MAX_SORTERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
+import { initial, tick, status, forecast, speeds, chutesOpen, smartPackCapacity, MAX_PACKERS, MAX_SORTERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
 
-const DEFAULT_CTL: Controls = { itemsPerOrder: 2.5, packers: 60, packerRate: 150, spStations: 12, spArrivals: 2.8, sorters: 28, sorterRate: 300, inductors: 10, inductorRate: 900, floorDown: false, min99: false }
+const DEFAULT_CTL: Controls = { itemsPerOrder: 2.5, wallsOpen: 8, otherWalls: 8, pickRate: 26, packers: 40, packerRate: 100, spStations: 12, spArrivals: 2.8, sorters: 16, sorterRate: 300, inductors: 6, inductorRate: 900, floorDown: false, min99: false }
 type Pin = Controls & { incomplete: number; ready: number; tote: number }
 type Num = Exclude<keyof Pin, 'floorDown' | 'min99'>
 // [key, label, min, max, step]
 const SLIDERS: [Exclude<keyof Controls, 'floorDown' | 'min99'>, string, number, number, number][] = [
+  ['wallsOpen', 'AFE walls open (of 14)', 1, 14, 1],
+  ['otherWalls', 'Pack Batch and Problem Solve walls open', 0, 28, 1],
+  ['pickRate', 'Orders pick sends per minute', 5, 120, 1],
   ['packers', `Packers working (of ${MAX_PACKERS})`, 0, MAX_PACKERS, 1],
   ['packerRate', 'Packer speed (items per hour)', 60, 300, 10],
   ['sorters', `Sorters working (of ${MAX_SORTERS})`, 0, MAX_SORTERS, 1],
@@ -28,8 +31,8 @@ const SLIDERS: [Exclude<keyof Controls, 'floorDown' | 'min99'>, string, number, 
 const SCENARIOS: { name: string; patch: Partial<Controls> }[] = [
   { name: 'Normal day', patch: {} },
   { name: 'Floor goes down', patch: { floorDown: true } },
-  { name: 'Short on packers', patch: { packers: 35 } },
-  { name: 'Short on sorters', patch: { sorters: 18 } },
+  { name: 'Short on packers', patch: { packers: 24 } },
+  { name: 'Short on sorters', patch: { sorters: 8 } },
   { name: 'Smart Pack backed up', patch: { spArrivals: 4.6, spStations: 8 } },
 ]
 
@@ -54,15 +57,16 @@ function moveItem(p: Scenario, it: Item, o: Order, chute?: number): Scenario {
 
 export default function App() {
   // simulation
-  const [flow, setFlow] = useState(initial)
+  const [flow, setFlow] = useState(() => initial(DEFAULT_CTL.wallsOpen))
   const [ctl, setCtl] = useState<Controls>(DEFAULT_CTL)
   const [running, setRunning] = useState(false)
   const [speed, setSpeed] = useState(5)
   const [sorterErr, setSorterErr] = useState(0.1)
   // pack screen
   const [page, setPage] = useState<'log' | 'report' | 'pack' | 'sim' | 'predict'>('log')
-  const [pin, setPin] = useState<Pin>({ ...DEFAULT_CTL, incomplete: 300, ready: 400, tote: 20 })
-  const [sc, setSc] = useState<Scenario>(() => build({ ready: initial().ready, leaks: 0, sorterErr: 0.1 }))
+  const [tol, setTol] = useState(TOLERANCE)
+  const [pin, setPin] = useState<Pin>({ ...DEFAULT_CTL, incomplete: 200, ready: 250, tote: 20 })
+  const [sc, setSc] = useState<Scenario>(() => build({ ready: initial(DEFAULT_CTL.wallsOpen).ready, leaks: 0, sorterErr: 0.1, wallsOpen: DEFAULT_CTL.wallsOpen }))
   const [wallId, setWallId] = useState(1)
   const [packerId, setPackerId] = useState(1)
   const [order, setOrder] = useState<Order | null>(null)
@@ -97,7 +101,8 @@ export default function App() {
 
   // The pack screen shows a snapshot of what the simulation looks like right now.
   const refresh = () => {
-    setSc(build({ ready: Math.round(Math.min(flow.ready, AFE_CHUTES)), leaks: Math.round(flow.leaks), sorterErr }))
+    setSc(build({ ready: Math.round(Math.min(flow.ready, chutesOpen(ctl))), leaks: Math.round(flow.leaks), sorterErr, wallsOpen: ctl.wallsOpen }))
+    setWallId((w) => Math.min(w, ctl.wallsOpen))
     setOrder(null); setResult(''); setNote('')
   }
   const goPack = () => { refresh(); setPage('pack') }
@@ -110,11 +115,16 @@ export default function App() {
   const good = order ? seen.filter((i) => i.orderId === order.id) : []
   const missing = order ? order.items.filter((i) => !good.some((g) => g.id === i.id)) : []
   const orderSize = (o: Order) => o.items.reduce((a, i) => a + i.size, 0)
+  // The package that fits and weighs closest to what the system assigned.
+  const bestPkgFor = (o: Order) => {
+    const a = pkgOf(o.pkg)?.weight ?? 0
+    return [...fitting(orderSize(o))].slice(0, 6).sort((x, y) => Math.abs(x.weight - a) - Math.abs(y.weight - a))[0]
+  }
 
   const open = (o: Order) => {
     setOrder(o); setScanned([]); setResult(''); setDun(DUNNAGE); setNote('')
     if (o.dept !== 'AFE') {
-      setPkgId(fitting(orderSize(o))[0].id)
+      setPkgId(bestPkgFor(o).id)
       post(o, 'overflow', `${DEPT_NAME[o.dept]} order diverted to an AFE wall`)
       if (o.dept === 'PACK_SINGLES') post(o, 'package_not_stocked', 'Pack Singles package is not stocked at AFE')
     } else setPkgId(o.pkg)
@@ -167,8 +177,8 @@ export default function App() {
     const items = sum(o.items)
     const exp = items + (pkgOf(o.pkg)?.weight ?? 0) + DUNNAGE
     const actual = items + w + dun
-    const lo = exp - TOLERANCE
-    const hi = exp + TOLERANCE
+    const lo = exp - tol
+    const hi = exp + tol
     const off = actual < lo ? lo - actual : actual > hi ? actual - hi : 0
     return { items, w, exp, actual, lo, hi, off, over: actual > hi, minD: Math.max(0, lo - items - w), maxD: hi - items - w }
   }
@@ -182,11 +192,11 @@ export default function App() {
     if (!order) return
     const actual = sum(good) + (pkgOf(pkgId)?.weight ?? 0) + dun
     const exp = sum(order.items) + (pkgOf(order.pkg)?.weight ?? 0) + DUNNAGE
-    const passes = Math.abs(actual - exp) <= TOLERANCE
+    const passes = Math.abs(actual - exp) <= tol
     problems.forEach((p) => post(order, p.kind, `Unresolved: ${p.text}`))
     if (passes) setPackedItems((n) => n + good.length)
     setResult(
-      `Expected ${exp} g (allowed ${exp - TOLERANCE} to ${exp + TOLERANCE}), actual ${actual} g. ` +
+      `Expected ${exp} g (allowed ${exp - tol} to ${exp + tol}), actual ${actual} g. ` +
         `${passes ? 'Passes.' : `Kicked out, ${Math.abs(actual - exp)} g ${actual > exp ? 'over' : 'under'}.`}` +
         `${missing.length ? ' Packed short.' : ''}` +
         `${order.dept === 'PACK_SINGLES' ? ` Lost about ${REPLACE_SECONDS} s finding a package.` : ''}`,
@@ -200,6 +210,7 @@ export default function App() {
     return Object.entries(m).sort((a, b) => b[1] - a[1])
   }, [leaks])
 
+  const kickRate = useMemo(() => leakKickoutRate(tol), [tol])
   const eq = order ? equiv(order) : null
   const ready = !!order && queue.length === 0 && pkgId !== ''
   const lastId = scanned[scanned.length - 1]
@@ -212,7 +223,8 @@ export default function App() {
   const set = (patch: Partial<Controls>) => setCtl((c) => ({ ...c, ...patch }))
 
   const runScenario = (patch: Partial<Controls>) => {
-    setCtl({ ...DEFAULT_CTL, ...patch }); setFlow(initial()); setSpeed(5); setRunning(true)
+    const next = { ...DEFAULT_CTL, ...patch }
+    setCtl(next); setFlow(initial(next.wallsOpen)); setSpeed(5); setRunning(true)
   }
 
   // Predict page: run the model forward from numbers typed in, and compare fixes.
@@ -220,8 +232,8 @@ export default function App() {
     setPin({ ...ctl, incomplete: Math.round(flow.incomplete), ready: Math.round(flow.ready), tote: Math.round(flow.tote) })
   const pnum = (k: Num) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setPin((p) => ({ ...p, [k]: Math.max(0, Number(e.target.value) || 0) }))
-  const pflow = (): Flow => ({ t: 0, free: Math.max(0, AFE_CHUTES - pin.incomplete - pin.ready), incomplete: pin.incomplete, ready: pin.ready, tote: pin.tote, leaks: 0, packed: 0, diverted: 0, held: 0 })
-  const pctl: Controls = { itemsPerOrder: pin.itemsPerOrder, packers: pin.packers, packerRate: pin.packerRate, spStations: pin.spStations, spArrivals: pin.spArrivals, sorters: pin.sorters, sorterRate: pin.sorterRate, inductors: pin.inductors, inductorRate: pin.inductorRate, floorDown: pin.floorDown, min99: pin.min99 }
+  const pflow = (): Flow => ({ t: 0, free: Math.max(0, chutesOpen(pin) - pin.incomplete - pin.ready), incomplete: pin.incomplete, ready: pin.ready, tote: pin.tote, leaks: 0, packed: 0, diverted: 0, elsewhere: 0, held: 0 })
+  const pctl: Controls = { itemsPerOrder: pin.itemsPerOrder, wallsOpen: pin.wallsOpen, otherWalls: pin.otherWalls, pickRate: pin.pickRate, packers: pin.packers, packerRate: pin.packerRate, spStations: pin.spStations, spArrivals: pin.spArrivals, sorters: pin.sorters, sorterRate: pin.sorterRate, inductors: pin.inductors, inductorRate: pin.inductorRate, floorDown: pin.floorDown, min99: pin.min99 }
   const options: { name: string; plan?: Plan }[] = [
     { name: 'Do nothing' },
     { name: 'Add 10 packers now', plan: { at: 0, patch: { packers: Math.min(MAX_PACKERS, pin.packers + 10) } } },
@@ -260,7 +272,7 @@ export default function App() {
           <div className="station">
             <label>Wall{' '}
               <select value={wallId} onChange={(e) => { setWallId(Number(e.target.value)); setOrder(null) }}>
-                {Array.from({ length: WALLS }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+                {Array.from({ length: ctl.wallsOpen }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
               </select>
             </label>
             <label>Packer{' '}
@@ -381,8 +393,8 @@ export default function App() {
           <div className="cards">
             <div className="card">
               <small>Empty chutes</small><strong>{num(flow.free)}</strong>
-              <div className="meter"><div style={{ width: `${(flow.free / AFE_CHUTES) * 100}%` }} /></div>
-              <small>of {num(AFE_CHUTES)}, one order each</small>
+              <div className="meter"><div style={{ width: `${(flow.free / chutesOpen(ctl)) * 100}%` }} /></div>
+              <small>of {num(chutesOpen(ctl))} on {ctl.wallsOpen} open walls</small>
             </div>
             <div className="card"><small>Orders waiting for items</small><strong>{num(flow.incomplete)}</strong><small>sort side</small></div>
             <div className="card"><small>Orders ready to pack</small><strong>{num(flow.ready)}</strong><small>pack side</small></div>
@@ -392,6 +404,7 @@ export default function App() {
               <small>room for {num(spCap)}</small>
             </div>
             <div className="card"><small>Tote orders on AFE chutes</small><strong>{num(flow.leaks)}</strong><small>the leaks</small></div>
+            <div className="card"><small>Tote orders sent to other walls</small><strong>{num(flow.elsewhere)}</strong><small>Pack Batch, Problem Solve</small></div>
           </div>
 
           <div className="switches">
@@ -399,7 +412,7 @@ export default function App() {
             {[1, 5, 20].map((n) => (
               <button key={n} className={`act ${speed === n ? '' : 'alt'}`} onClick={() => setSpeed(n)}>{n} min/sec</button>
             ))}
-            <button className="act alt" onClick={() => { setFlow(initial()); setRunning(false) }}>Reset</button>
+            <button className="act alt" onClick={() => { setFlow(initial(ctl.wallsOpen)); setRunning(false) }}>Reset</button>
           </div>
           <div className="switches">
             <button className={`act ${ctl.floorDown ? 'on' : 'alt'}`} onClick={() => set({ floorDown: !ctl.floorDown })}>Floor down: {ctl.floorDown ? 'on' : 'off'}</button>
@@ -423,6 +436,8 @@ export default function App() {
             </tbody>
           </table>
 
+          <p><small>At a {tol} g weight tolerance, about {Math.round(kickRate * 100)}% of leaked orders still get kicked out even when packed carefully. You told me about 20%, so adjust the tolerance in Advanced settings until this matches.</small></p>
+
           <details>
             <summary><strong>Advanced settings</strong></summary>
             {SLIDERS.map(([k, text, min, max, step]) => (
@@ -430,10 +445,13 @@ export default function App() {
                 <input type="range" min={min} max={max} step={step} value={Number(ctl[k])} onChange={(e) => set({ [k]: Number(e.target.value) })} />
               </label>
             ))}
+            <label>Weight check tolerance {tol} g{' '}
+              <input type="range" min={5} max={100} step={5} value={tol} onChange={(e) => setTol(Number(e.target.value))} />
+            </label>
             <label>Sorter mistakes {Math.round(sorterErr * 100)}% of items{' '}
               <input type="range" min={0} max={0.5} step={0.05} value={sorterErr} onChange={(e) => setSorterErr(Number(e.target.value))} />
             </label>
-            <p><small>Pace, stations, sorter and inductor speed, and tote volume come from your estimates. Pick speed, headcounts and tote stations are guesses. Smart Pack and Pack Singles share one queue here, and leaks are split evenly. AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
+            <p><small>Pace, stations, sorter and inductor speed, and tote volume come from your estimates. Pick speed, headcounts, walls open and tote stations are guesses. Smart Pack and Pack Singles share one queue here, and leaks are split evenly. AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
           </details>
 
           <details>
@@ -471,7 +489,7 @@ export default function App() {
               </label>
             ))}
           </details>
-          {pin.incomplete + pin.ready > AFE_CHUTES && <p className="warn">Those add up to more than the {num(AFE_CHUTES)} chutes AFE has.</p>}
+          {pin.incomplete + pin.ready > chutesOpen(pin) && <p className="warn">Those add up to more than the {num(chutesOpen(pin))} chutes on {pin.wallsOpen} open walls.</p>}
 
           {base && (
             <>
