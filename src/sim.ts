@@ -12,7 +12,7 @@ export type Order = {
 export type Spot = { wall: number; packer: number; chute: number; items: Item[] }
 export type Scenario = { orders: Order[]; spots: Spot[] }
 // A snapshot of orders ready to pack right now: `leaks` of them are Smart Pack orders on AFE chutes.
-export type Opts = { ready: number; leaks: number; sorterErr: number }
+export type Opts = { ready: number; leaks: number; sorterErr: number; wallsOpen: number }
 
 export const WALLS = 14
 export const PACKERS = 8
@@ -53,7 +53,8 @@ export function build(o: Opts): Scenario {
     for (let p = 1; p <= PACKERS; p++)
       for (let c = 1; c <= CHUTES; c++) spots.push({ wall: w, packer: p, chute: c, items: [] })
 
-  const free = [...spots].sort(() => Math.random() - 0.5)
+  // Only open walls take orders, so leaks spread across them instead of landing on one wall.
+  const free = spots.filter((s) => s.wall <= o.wallsOpen).sort(() => Math.random() - 0.5)
   const n = Math.min(o.ready, free.length)
   const leaks = Math.min(o.leaks, n)
   const orders: Order[] = []
@@ -77,4 +78,26 @@ export function build(o: Opts): Scenario {
     })
   }
   return { orders, spots }
+}
+
+// Estimates how often a leaked order gets kicked out when it is packed carefully: the best
+// package that fits, with the best dunnage choice, against the weight the system expects.
+export function leakKickoutRate(tolerance: number, trials = 3000): number {
+  let bad = 0
+  for (let i = 0; i < trials; i++) {
+    let total = 0
+    let items = 0
+    for (let k = 0, n = 1 + rnd(4); k < n; k++) {
+      const size = 1 + rnd(3)
+      total += size
+      items += size * 60 + rnd(60)
+    }
+    const assigned = pkgOf(Math.random() < 0.5 ? 'JIFFY' : 'SINGLES')!.weight
+    const expected = items + assigned + DUNNAGE
+    let best = Infinity
+    for (const p of fitting(total).slice(0, 6))
+      for (const d of [0, 8, DUNNAGE]) best = Math.min(best, Math.abs(items + p.weight + d - expected))
+    if (best > tolerance) bad++
+  }
+  return bad / trials
 }
