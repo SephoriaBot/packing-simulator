@@ -147,3 +147,9 @@ export const speeds = (c: Controls) => ({
   sorters: (Math.min(c.sorters, c.wallsOpen * SORTERS_PER_WALL) * c.sorterRate) / 60 / c.itemsPerOrder,
   packers: (Math.min(c.packers, c.wallsOpen * PACKERS) * c.packerRate) / 60 / c.itemsPerOrder,
 })
+
+export const DEFAULT_CTL: Controls = {
+  itemsPerOrder: 2.5, wallsOpen: 8, otherWalls: 8, pickRate: 26, packers: 40, packerRate: 100,
+  spStations: 12, spArrivals: 2.8, sorters: 16, sorterRate: 300, inductors: 6, inductorRate: 900,
+  floorDown: false, min99: false,
+}
