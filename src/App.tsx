@@ -64,7 +64,8 @@ export default function App() {
   const [sorterErr, setSorterErr] = useState(0.1)
   // pack screen
   const [page, setPage] = useState<'log' | 'report' | 'pack' | 'sim' | 'predict'>('log')
-  const [tol, setTol] = useState(TOLERANCE)
+  const [baseKick, setBaseKick] = useState(0.17) // kickouts that are not leaks
+  const [slamMin, setSlamMin] = useState(5) // minutes SLAM spends on one kicked-out package
   const [pin, setPin] = useState<Pin>({ ...DEFAULT_CTL, incomplete: 200, ready: 250, tote: 20 })
   const [sc, setSc] = useState<Scenario>(() => build({ ready: initial(DEFAULT_CTL.wallsOpen).ready, leaks: 0, sorterErr: 0.1, wallsOpen: DEFAULT_CTL.wallsOpen }))
   const [wallId, setWallId] = useState(1)
@@ -72,7 +73,6 @@ export default function App() {
   const [order, setOrder] = useState<Order | null>(null)
   const [scanned, setScanned] = useState<string[]>([])
   const [pkgId, setPkgId] = useState('')
-  const [dun, setDun] = useState(DUNNAGE)
   const [result, setResult] = useState('')
   const [note, setNote] = useState('')
   const [leaks, setLeaks] = useState<Leak[]>([])
@@ -115,16 +115,10 @@ export default function App() {
   const good = order ? seen.filter((i) => i.orderId === order.id) : []
   const missing = order ? order.items.filter((i) => !good.some((g) => g.id === i.id)) : []
   const orderSize = (o: Order) => o.items.reduce((a, i) => a + i.size, 0)
-  // The package that fits and weighs closest to what the system assigned.
-  const bestPkgFor = (o: Order) => {
-    const a = pkgOf(o.pkg)?.weight ?? 0
-    return [...fitting(orderSize(o))].slice(0, 6).sort((x, y) => Math.abs(x.weight - a) - Math.abs(y.weight - a))[0]
-  }
-
   const open = (o: Order) => {
-    setOrder(o); setScanned([]); setResult(''); setDun(DUNNAGE); setNote('')
+    setOrder(o); setScanned([]); setResult(''); setNote('')
     if (o.dept !== 'AFE') {
-      setPkgId(bestPkgFor(o).id)
+      setPkgId(o.pkg)
       post(o, 'overflow', `${DEPT_NAME[o.dept]} order diverted to an AFE wall`)
       if (o.dept === 'PACK_SINGLES') post(o, 'package_not_stocked', 'Pack Singles package is not stocked at AFE')
     } else setPkgId(o.pkg)
@@ -171,35 +165,23 @@ export default function App() {
     }
   }
 
-  // What packing at this station would weigh compared with what the system expects.
-  const equiv = (o: Order) => {
-    const w = pkgOf(pkgId)?.weight ?? 0
-    const items = sum(o.items)
-    const exp = items + (pkgOf(o.pkg)?.weight ?? 0) + DUNNAGE
-    const actual = items + w + dun
-    const lo = exp - tol
-    const hi = exp + tol
-    const off = actual < lo ? lo - actual : actual > hi ? actual - hi : 0
-    return { items, w, exp, actual, lo, hi, off, over: actual > hi, minD: Math.max(0, lo - items - w), maxD: hi - items - w }
-  }
-  const delta = (o: Order, id: string) => {
-    const w = pkgOf(id)?.weight ?? 0
-    const d = sum(good) + w + dun - (sum(o.items) + (pkgOf(o.pkg)?.weight ?? 0) + DUNNAGE)
-    return `${d > 0 ? '+' : ''}${d} g`
-  }
-
   const finish = () => {
     if (!order) return
-    const actual = sum(good) + (pkgOf(pkgId)?.weight ?? 0) + dun
-    const exp = sum(order.items) + (pkgOf(order.pkg)?.weight ?? 0) + DUNNAGE
-    const passes = Math.abs(actual - exp) <= tol
     problems.forEach((p) => post(order, p.kind, `Unresolved: ${p.text}`))
+    // A leaked order is always kicked out at the weight check, whatever package is used.
+    if (order.dept !== 'AFE') {
+      setResult('Kicked out at the weight check, no matter what. It goes to SLAM to be fixed and repacked.')
+      post(order, 'weight_kickout', `${DEPT_NAME[order.dept]} leak: always kicked out`)
+      return
+    }
+    const actual = sum(good) + (pkgOf(pkgId)?.weight ?? 0) + DUNNAGE
+    const exp = sum(order.items) + (pkgOf(order.pkg)?.weight ?? 0) + DUNNAGE
+    const passes = Math.abs(actual - exp) <= TOLERANCE
     if (passes) setPackedItems((n) => n + good.length)
     setResult(
-      `Expected ${exp} g (allowed ${exp - tol} to ${exp + tol}), actual ${actual} g. ` +
+      `Expected ${exp} g (allowed ${exp - TOLERANCE} to ${exp + TOLERANCE}), actual ${actual} g. ` +
         `${passes ? 'Passes.' : `Kicked out, ${Math.abs(actual - exp)} g ${actual > exp ? 'over' : 'under'}.`}` +
-        `${missing.length ? ' Packed short.' : ''}` +
-        `${order.dept === 'PACK_SINGLES' ? ` Lost about ${REPLACE_SECONDS} s finding a package.` : ''}`,
+        `${missing.length ? ' Packed short.' : ''}`,
     )
     if (!passes) post(order, 'weight_kickout', `${actual} g vs expected ${exp} g in ${pkgId}`)
   }
@@ -210,9 +192,12 @@ export default function App() {
     return Object.entries(m).sort((a, b) => b[1] - a[1])
   }, [leaks])
 
-  const kickRate = useMemo(() => leakKickoutRate(tol), [tol])
-  const eq = order ? equiv(order) : null
-  const ready = !!order && queue.length === 0 && pkgId !== ''
+  const ready = !!order && queue.length === 0
+  // SLAM: every leak is kicked out, plus some share of other packages.
+  const leakKicks = flow.diverted
+  const kicks = leakKicks + Math.max(0, flow.packed - leakKicks) * baseKick
+  const slamHours = (kicks * slamMin) / 60
+  const leakHours = (leakKicks * slamMin) / 60
   const lastId = scanned[scanned.length - 1]
   const centerItem = queue.length ? good.find((i) => i.id === lastId) : undefined
   const done = good.filter((i) => i.id !== centerItem?.id)
@@ -301,7 +286,7 @@ export default function App() {
               {!order ? (
                 <div>
                   <p className="sub">How to use this screen</p>
-                  <p>1. Tap Find a leak.<br />2. Tap the chute with the orange tag on the left.<br />3. Press Simulate scan until the chute is empty.<br />4. If it is a leak, pick a package. Then press Complete pack.</p>
+                  <p>1. Tap Find a leak.<br />2. Tap the chute with the orange tag on the left.<br />3. Press Simulate scan until the chute is empty.<br />4. Press Complete pack. A leak always gets kicked out and goes to SLAM.</p>
                 </div>
               ) : (
                 <>
@@ -311,30 +296,8 @@ export default function App() {
 
                   {order.dept !== 'AFE' && (
                     <div className="banner">
-                      <strong>{DEPT_NAME[order.dept]} order on an AFE wall.</strong>{order.dept === 'PACK_SINGLES' && ` Its package is not stocked here, so finding a replacement costs about ${REPLACE_SECONDS} seconds.`} Pack it here in AFE material. The weight check does not change, so pick the package closest to the expected weight.
-                      <div>
-                        {fitting(orderSize(order)).slice(0, 6).map((b) => (
-                          <button key={b.id} className={`act ${pkgId === b.id ? '' : 'alt'}`} onClick={() => setPkgId(b.id)}>{b.label} ({delta(order, b.id)})</button>
-                        ))}
-                      </div>
-                      <div>
-                        Dunnage:{' '}
-                        {[['None', 0], ['Light', 8], ['Normal', DUNNAGE]].map(([n, g]) => (
-                          <button key={n} className={`act ${dun === g ? '' : 'alt'}`} onClick={() => setDun(g as number)}>{n} ({g} g)</button>
-                        ))}
-                      </div>
-                      {eq && (
-                        <p>
-                          Target weight: {eq.lo} to {eq.hi} g. The system expects {eq.exp} g for a {bagName(order.pkg).toLowerCase()}.<br />
-                          At your station: {eq.items} g items + {eq.w} g {bagName(pkgId)} + {dun} g dunnage = {eq.actual} g.{' '}
-                          <strong className={eq.off ? 'warn' : 'ok'}>
-                            {eq.off ? `${eq.off} g ${eq.over ? 'over' : 'under'}, it will kick out.` : 'This will pass.'}
-                          </strong><br />
-                          {eq.maxD >= eq.minD && eq.maxD >= 0
-                            ? `Dunnage that fits with this package: ${eq.minD} to ${eq.maxD} g.`
-                            : 'No dunnage amount fits with this package. It is too heavy.'}
-                        </p>
-                      )}
+                      <strong>{DEPT_NAME[order.dept]} order on an AFE wall.</strong> It will be kicked out at the weight check no matter what package you use, and it goes to SLAM to be fixed and repacked.
+                      {order.dept === 'PACK_SINGLES' && ` Its package is not stocked here either, so finding a replacement costs about ${REPLACE_SECONDS} seconds.`}
                     </div>
                   )}
 
@@ -407,6 +370,13 @@ export default function App() {
             <div className="card"><small>Tote orders sent to other walls</small><strong>{num(flow.elsewhere)}</strong><small>Pack Batch, Problem Solve</small></div>
           </div>
 
+          {flow.packed >= 50 && (
+            <div className="status">
+              <strong>SLAM.</strong> Of {num(flow.packed)} packages so far, about {num(kicks)} ({Math.round((kicks / flow.packed) * 100)}%) get kicked out and go to SLAM, roughly {slamHours.toFixed(1)} hours of rework.
+              Leaks cause {num(leakKicks)} of those ({kicks > 0 ? Math.round((leakKicks / kicks) * 100) : 0}%), about {leakHours.toFixed(1)} hours. That is the SLAM time that stopping leaks would save.
+            </div>
+          )}
+
           <div className="switches">
             <button className="act" onClick={() => setRunning(!running)}>{running ? 'Pause' : 'Play'}</button>
             {[1, 5, 20].map((n) => (
@@ -436,8 +406,6 @@ export default function App() {
             </tbody>
           </table>
 
-          <p><small>At a {tol} g weight tolerance, about {Math.round(kickRate * 100)}% of leaked orders still get kicked out even when packed carefully. You told me about 20%, so adjust the tolerance in Advanced settings until this matches.</small></p>
-
           <details>
             <summary><strong>Advanced settings</strong></summary>
             {SLIDERS.map(([k, text, min, max, step]) => (
@@ -445,13 +413,16 @@ export default function App() {
                 <input type="range" min={min} max={max} step={step} value={Number(ctl[k])} onChange={(e) => set({ [k]: Number(e.target.value) })} />
               </label>
             ))}
-            <label>Weight check tolerance {tol} g{' '}
-              <input type="range" min={5} max={100} step={5} value={tol} onChange={(e) => setTol(Number(e.target.value))} />
+            <label>Kickouts that are not leaks {Math.round(baseKick * 100)}% of packages{' '}
+              <input type="range" min={0} max={0.4} step={0.01} value={baseKick} onChange={(e) => setBaseKick(Number(e.target.value))} />
+            </label>
+            <label>SLAM minutes per kicked-out package {slamMin}{' '}
+              <input type="range" min={1} max={30} value={slamMin} onChange={(e) => setSlamMin(Number(e.target.value))} />
             </label>
             <label>Sorter mistakes {Math.round(sorterErr * 100)}% of items{' '}
               <input type="range" min={0} max={0.5} step={0.05} value={sorterErr} onChange={(e) => setSorterErr(Number(e.target.value))} />
             </label>
-            <p><small>Pace, stations, sorter and inductor speed, and tote volume come from your estimates. Pick speed, headcounts, walls open and tote stations are guesses. Smart Pack and Pack Singles share one queue here, and leaks are split evenly. AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
+            <p><small>Pace, stations, sorter and inductor speed, and tote volume come from your estimates. Pick speed, headcounts, walls open, tote stations, SLAM time and non-leak kickouts are guesses. Smart Pack and Pack Singles share one queue here, and leaks are split evenly. AFE rarely goes above {PPW_LIMIT} packable per wall.</small></p>
           </details>
 
           <details>
