@@ -5,12 +5,12 @@ import {
   type Scenario, type Order, type Item,
 } from './sim'
 import { LogLeak, LeakReport } from './Leaks'
-import { initial, tick, status, forecast, speeds, chutesOpen, smartPackCapacity, MAX_PACKERS, MAX_SORTERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
+import { Present } from './Present'
+import { DEFAULT_CTL, initial, tick, status, forecast, speeds, chutesOpen, smartPackCapacity, MAX_PACKERS, MAX_SORTERS, PPW_LIMIT, type Controls, type Flow, type Plan } from './flow'
 
 type Leak = { id: number; kind: string; order_id: string; wall: number; chute: number; detail: string }
 type Problem = { key: string; kind: string; text: string; fix?: { label: string; run: () => void } }
 
-const DEFAULT_CTL: Controls = { itemsPerOrder: 2.5, wallsOpen: 8, otherWalls: 8, pickRate: 26, packers: 40, packerRate: 100, spStations: 12, spArrivals: 2.8, sorters: 16, sorterRate: 300, inductors: 6, inductorRate: 900, floorDown: false, min99: false }
 type Pin = Controls & { incomplete: number; ready: number; tote: number }
 type Num = Exclude<keyof Pin, 'floorDown' | 'min99'>
 // [key, label, min, max, step]
@@ -63,7 +63,7 @@ export default function App() {
   const [speed, setSpeed] = useState(5)
   const [sorterErr, setSorterErr] = useState(0.1)
   // pack screen
-  const [page, setPage] = useState<'log' | 'report' | 'pack' | 'sim' | 'predict'>('log')
+  const [page, setPage] = useState<'present' | 'log' | 'report' | 'pack' | 'sim' | 'predict'>('present')
   const [baseKick, setBaseKick] = useState(0.17) // kickouts that are not leaks
   const [slamMin, setSlamMin] = useState(5) // minutes SLAM spends on one kicked-out package
   const [pin, setPin] = useState<Pin>({ ...DEFAULT_CTL, incomplete: 200, ready: 250, tote: 20 })
@@ -241,6 +241,7 @@ export default function App() {
         <button onClick={() => setTheme(theme === 'day' ? 'night' : 'day')}>{theme === 'day' ? 'Night mode' : 'Day mode'}</button>
       </header>
       <nav className="tabs">
+        <button className={page === 'present' ? 'on' : ''} onClick={() => setPage('present')}>Walkthrough</button>
         <button className={page === 'log' ? 'on' : ''} onClick={() => setPage('log')}>Log a leak</button>
         <button className={page === 'report' ? 'on' : ''} onClick={() => setPage('report')}>Leak report</button>
         <button className={page === 'pack' ? 'on' : ''} onClick={goPack}>Pack screen</button>
@@ -248,7 +249,9 @@ export default function App() {
         <button className={page === 'predict' ? 'on' : ''} onClick={() => setPage('predict')}>Predict</button>
       </nav>
 
-      {page === 'log' ? (
+      {page === 'present' ? (
+        <Present go={(p) => (p === 'pack' ? goPack() : setPage(p))} />
+      ) : page === 'log' ? (
         <LogLeak />
       ) : page === 'report' ? (
         <LeakReport />
