@@ -12,11 +12,11 @@ const OUTCOMES: [string, string][] = [
   ['replacement_found', 'Wrong package, found a replacement'],
   ['kicked_out', 'Kicked out'],
 ]
-const LOST: [string, number][] = [['Under 1 min', 0.5], ['1 to 3 min', 2], ['3 to 5 min', 4], ['Over 5 min', 7]]
+export const LOST: [string, number][] = [['Under 1 min', 0.5], ['1 to 3 min', 2], ['3 to 5 min', 4], ['Over 5 min', 7]]
 const OUTCOME_NAME = Object.fromEntries(OUTCOMES)
 const srcName = (s: string) => DEPT_NAME[s as keyof typeof DEPT_NAME] ?? s
 const pad = (n: number) => String(n).padStart(2, '0')
-const dayStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+export const dayStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 const hourName = (h: number) => `${h % 12 || 12} ${h < 12 ? 'am' : 'pm'}`
 const keep = (k: string, v?: string) => {
   try { if (v !== undefined) localStorage.setItem(k, v); return localStorage.getItem(k) } catch { return null }
@@ -24,6 +24,7 @@ const keep = (k: string, v?: string) => {
 const loadRows = (): Promise<Row[]> =>
   fetch('/api/reports').then((r) => r.json()).then((d) => (Array.isArray(d) ? d : [])).catch(() => [])
 
+export const SLAM_MIN = 5 // guess: minutes SLAM spends fixing and repacking one kicked-out package
 const choice = (on: boolean) => `act choice ${on ? '' : 'alt'}`
 
 export function LogLeak() {
@@ -150,7 +151,8 @@ export function LeakReport() {
   const summary = stats.n === 0
     ? 'No leaks logged in this range.'
     : `${rangeName}: ${stats.n} leaks from other departments, about ${stats.hours.toFixed(1)} hours lost (estimated from the time choices). ` +
-      `${pct(stats.singles)}% came from Pack Singles and ${pct(stats.smart)}% from Smart Pack. ${stats.kicked} were kicked out and ${stats.replaced} needed a replacement package.`
+      `${pct(stats.singles)}% came from Pack Singles and ${pct(stats.smart)}% from Smart Pack. ${stats.kicked} were kicked out and ${stats.replaced} needed a replacement package. ` +
+      `That is roughly ${((stats.kicked * SLAM_MIN) / 60).toFixed(1)} hours of SLAM rework (a guess of ${SLAM_MIN} minutes each).`
 
   const copy = () => {
     navigator.clipboard?.writeText(summary).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000) }).catch(() => {})
@@ -173,6 +175,7 @@ export function LeakReport() {
             <div className="card"><small>Leaks</small><strong>{stats.n}</strong></div>
             <div className="card"><small>Hours lost</small><strong>{stats.hours.toFixed(1)}</strong><small>estimated</small></div>
             <div className="card"><small>Kicked out</small><strong>{stats.kicked}</strong></div>
+            <div className="card"><small>SLAM rework hours</small><strong>{((stats.kicked * SLAM_MIN) / 60).toFixed(1)}</strong><small>estimated</small></div>
             <div className="card"><small>Pack Singles</small><strong>{stats.singles}</strong></div>
             <div className="card"><small>Smart Pack</small><strong>{stats.smart}</strong></div>
           </div>
