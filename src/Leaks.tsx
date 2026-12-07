@@ -1,6 +1,6 @@
 
 import { useEffect, useMemo, useState } from 'react'
-import { DEPT_NAME, NON_AFE_DEPTS, WALLS, PACKERS } from './sim'
+import { DEPT_NAME, WALLS, PACKERS } from './sim'
 
 type Row = {
   id: number
@@ -14,7 +14,7 @@ type Row = {
   local_hour: number
 }
 
-const SOURCES = [...NON_AFE_DEPTS]
+const KNOWN_SOURCES = ['SMART_PACK', 'PACK_SINGLES'] as const
 
 const OUTCOMES: [string, string][] = [
   ['packed_fine', 'Packed fine'],
@@ -30,17 +30,15 @@ export const LOST: [string, number][] = [
 ]
 
 const OUTCOME_NAME = Object.fromEntries(OUTCOMES)
-
 const srcName = (s: string) =>
-  DEPT_NAME[s] ?? s.replaceAll('_', ' ')
+  DEPT_NAME[s as keyof typeof DEPT_NAME] ?? s.replace(/_/g, ' ')
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
 export const dayStr = (d: Date) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 
-const hourName = (h: number) =>
-  `${h % 12 || 12} ${h < 12 ? 'am' : 'pm'}`
+const hourName = (h: number) => `${h % 12 || 12} ${h < 12 ? 'am' : 'pm'}`
 
 const keep = (k: string, v?: string) => {
   try {
@@ -53,17 +51,13 @@ const keep = (k: string, v?: string) => {
 
 const loadRows = (): Promise<Row[]> =>
   fetch('/api/reports')
-    .then((r) => {
-      if (!r.ok) throw new Error('Could not load reports')
-      return r.json()
-    })
-    .then((d) => Array.isArray(d) ? d : [])
+    .then((r) => r.json())
+    .then((d) => (Array.isArray(d) ? d : []))
     .catch(() => [])
 
 export const SLAM_MIN = 5
 
-const choice = (on: boolean) =>
-  `act choice ${on ? '' : 'alt'}`
+const choice = (on: boolean) => `act choice ${on ? '' : 'alt'}`
 
 export function LogLeak() {
   const [source, setSource] = useState('')
@@ -76,27 +70,26 @@ export function LogLeak() {
   const [lastId, setLastId] = useState<number | null>(null)
   const [today, setToday] = useState<number | null>(null)
 
-  const selectedSource =
-    source === 'CUSTOM'
-      ? customSource.trim().toUpperCase().replace(/\s+/g, '_')
-      : source
+  const selectedSource = source === 'OTHER'
+    ? customSource.trim()
+    : source
 
-  const refresh = async () => {
-    const rows = await loadRows()
-    setToday(
-      rows.filter((r) => r.local_day === dayStr(new Date())).length,
+  const refresh = () =>
+    loadRows().then((rows) =>
+      setToday(rows.filter((r) => r.local_day === dayStr(new Date())).length),
     )
-  }
 
   useEffect(() => {
-    void refresh()
+    refresh()
   }, [])
 
   const save = async () => {
-    if (!selectedSource || !outcome || lost === null) return
+    if (!selectedSource || selectedSource.toUpperCase() === 'AFE' || !outcome || lost === null) {
+      setMsg('Choose a non-AFE department, an outcome, and a time estimate.')
+      return
+    }
 
     const now = new Date()
-
     keep('leakWall', wall)
     keep('leakPacker', packer)
 
@@ -107,29 +100,25 @@ export function LogLeak() {
         body: JSON.stringify({
           source: selectedSource,
           outcome,
-          lost_min: LOST[lost][1],
-          lost_label: LOST[lost][0],
+          lostMin: LOST[lost][1],
+          lostLabel: LOST[lost][0],
           wall: wall ? Number(wall) : null,
           packer: packer ? Number(packer) : null,
-          local_day: dayStr(now),
-          local_hour: now.getHours(),
+          localDay: dayStr(now),
+          localHour: now.getHours(),
         }),
       })
 
       const d = await r.json()
+      if (!r.ok) throw new Error(d.error || 'Could not save')
 
-      if (!r.ok) {
-        throw new Error(d.error ?? 'Could not save')
-      }
-
-      setLastId(d.id ?? null)
+      setLastId(d.id)
       setMsg('Saved.')
       setSource('')
       setCustomSource('')
       setOutcome('')
       setLost(null)
-
-      await refresh()
+      refresh()
     } catch {
       setMsg('Could not save. Check your connection and try again.')
     }
@@ -139,31 +128,26 @@ export function LogLeak() {
     if (lastId === null) return
 
     try {
-      const r = await fetch(`/api/reports?id=${lastId}`, {
-        method: 'DELETE',
-      })
-
+      const r = await fetch(`/api/reports?id=${lastId}`, { method: 'DELETE' })
       if (!r.ok) throw new Error()
-
       setLastId(null)
       setMsg('Undone.')
-      await refresh()
+      refresh()
     } catch {
-      setMsg('Could not undo this report.')
+      setMsg('Could not undo. Try again.')
     }
   }
 
-  const ready =
-    !!selectedSource &&
-    selectedSource !== 'AFE' &&
+  const ready = !!selectedSource &&
+    selectedSource.toUpperCase() !== 'AFE' &&
     !!outcome &&
     lost !== null
 
   return (
     <section className="sim">
       <p>
-        Log a shipment from another department that landed at AFE.
-        Do not enter shipment numbers or names.
+        Log an order from another department that landed at AFE.
+        Do not enter order numbers or employee names.
       </p>
 
       {today !== null && (
@@ -172,42 +156,51 @@ export function LogLeak() {
 
       <h2>1. Where did it come from?</h2>
 
-      {SOURCES.map((s) => (
+      {KNOWN_SOURCES.map((s) => (
         <button
           key={s}
           className={choice(source === s)}
-          onClick={() => setSource(s)}
+          onClick={() => {
+            setSource(s)
+            setMsg('')
+          }}
         >
           {srcName(s)}
         </button>
       ))}
 
       <button
-        className={choice(source === 'CUSTOM')}
-        onClick={() => setSource('CUSTOM')}
+        className={choice(source === 'OTHER')}
+        onClick={() => {
+          setSource('OTHER')
+          setMsg('')
+        }}
       >
-        Other department
+        Another department
       </button>
 
-      {source === 'CUSTOM' && (
+      {source === 'OTHER' && (
         <label>
           Department name
           <input
+            type="text"
             value={customSource}
-            onChange={(e) => setCustomSource(e.target.value)}
             placeholder="Enter department"
-            maxLength={50}
+            onChange={(e) => setCustomSource(e.target.value)}
           />
         </label>
       )}
 
       <h2>2. What happened?</h2>
 
-      {OUTCOMES.map(([key, text]) => (
+      {OUTCOMES.map(([k, text]) => (
         <button
-          key={key}
-          className={choice(outcome === key)}
-          onClick={() => setOutcome(key)}
+          key={k}
+          className={choice(outcome === k)}
+          onClick={() => {
+            setOutcome(k)
+            setMsg('')
+          }}
         >
           {text}
         </button>
@@ -219,7 +212,10 @@ export function LogLeak() {
         <button
           key={text}
           className={choice(lost === i)}
-          onClick={() => setLost(i)}
+          onClick={() => {
+            setLost(i)
+            setMsg('')
+          }}
         >
           {text}
         </button>
@@ -230,10 +226,7 @@ export function LogLeak() {
 
         <label>
           Wall{' '}
-          <select
-            value={wall}
-            onChange={(e) => setWall(e.target.value)}
-          >
+          <select value={wall} onChange={(e) => setWall(e.target.value)}>
             <option value="">Not sure</option>
             {Array.from({ length: WALLS }, (_, i) => (
               <option key={i} value={i + 1}>{i + 1}</option>
@@ -243,10 +236,7 @@ export function LogLeak() {
 
         <label>
           Packer{' '}
-          <select
-            value={packer}
-            onChange={(e) => setPacker(e.target.value)}
-          >
+          <select value={packer} onChange={(e) => setPacker(e.target.value)}>
             <option value="">Not sure</option>
             {Array.from({ length: PACKERS }, (_, i) => (
               <option key={i} value={i + 1}>{i + 1}</option>
@@ -255,11 +245,7 @@ export function LogLeak() {
         </label>
       </details>
 
-      <button
-        className="act choice"
-        onClick={save}
-        disabled={!ready}
-      >
+      <button className="act choice" onClick={save} disabled={!ready}>
         Save this leak
       </button>
 
@@ -297,48 +283,36 @@ export function LeakReport() {
     }
 
     const cutoff =
-      range === 'today'
-        ? dayStr(now)
-        : range === '7'
-          ? back(6)
-          : range === '30'
-            ? back(29)
-            : ''
+      range === 'today' ? dayStr(now) :
+      range === '7' ? back(6) :
+      range === '30' ? back(29) : ''
 
-    const list = (rows ?? []).filter(
-      (r) => !cutoff || r.local_day >= cutoff,
-    )
+    const list = (rows ?? []).filter((r) => r.local_day >= cutoff)
 
     const count = (f: (r: Row) => boolean) =>
       list.filter(f).length
 
     const top = (keyOf: (r: Row) => string | null) => {
-      const counts: Record<string, number> = {}
-
+      const m: Record<string, number> = {}
       list.forEach((r) => {
-        const key = keyOf(r)
-        if (key) counts[key] = (counts[key] ?? 0) + 1
+        const k = keyOf(r)
+        if (k) m[k] = (m[k] ?? 0) + 1
       })
-
-      return Object.entries(counts)
+      return Object.entries(m)
         .sort((a, b) => b[1] - a[1])
-        .slice(0, 5)
+        .slice(0, 8)
     }
 
-    const minutes = list.reduce(
-      (total, r) => total + Number(r.lost_min || 0),
-      0,
-    )
-
-    const byDepartment = top((r) => r.source)
+    const minutes = list.reduce((a, r) => a + (Number(r.lost_min) || 0), 0)
 
     return {
       n: list.length,
       hours: minutes / 60,
       kicked: count((r) => r.outcome === 'kicked_out'),
       replaced: count((r) => r.outcome === 'replacement_found'),
-      byDepartment,
-      byHour: top((r) => hourName(r.local_hour)),
+      packedFine: count((r) => r.outcome === 'packed_fine'),
+      byDept: top((r) => r.source ? srcName(r.source) : null),
+      byHour: top((r) => hourName(Number(r.local_hour) || 0)),
       byWall: top((r) => r.wall ? `Wall ${r.wall}` : null),
     }
   }, [rows, range])
@@ -350,16 +324,20 @@ export function LeakReport() {
     all: 'All time',
   }[range]
 
+  const pct = (a: number) =>
+    stats.n ? Math.round((a / stats.n) * 100) : 0
+
   const summary = stats.n === 0
     ? 'No leaks logged in this range.'
-    : `${rangeName}: ${stats.n} leaks from other departments, with approximately ${stats.hours.toFixed(1)} hours lost. ${stats.kicked} were kicked out and ${stats.replaced} needed a replacement package.`
+    : `${rangeName}: ${stats.n} leaks from other departments, about ${stats.hours.toFixed(1)} hours lost based on the time estimates. ` +
+      `${stats.kicked} were kicked out, ${stats.replaced} needed a replacement package, and ${stats.packedFine} were packed without a recorded issue. ` +
+      `Estimated SLAM rework for kicked-out orders is ${(stats.kicked * SLAM_MIN / 60).toFixed(1)} hours, using ${SLAM_MIN} minutes per order.`
 
   const copy = () => {
-    navigator.clipboard
-      ?.writeText(summary)
+    navigator.clipboard?.writeText(summary)
       .then(() => {
         setCopied(true)
-        window.setTimeout(() => setCopied(false), 2000)
+        setTimeout(() => setCopied(false), 2000)
       })
       .catch(() => {})
   }
@@ -372,11 +350,11 @@ export function LeakReport() {
           ['7', '7 days'],
           ['30', '30 days'],
           ['all', 'All'],
-        ] as const).map(([key, text]) => (
+        ] as const).map(([k, text]) => (
           <button
-            key={key}
-            className={`act ${range === key ? '' : 'alt'}`}
-            onClick={() => setRange(key)}
+            key={k}
+            className={`act ${range === k ? '' : 'alt'}`}
+            onClick={() => setRange(k)}
           >
             {text}
           </button>
@@ -397,37 +375,43 @@ export function LeakReport() {
 
           <div className="cards">
             <div className="card">
-              <small>Leaks</small>
+              <small>Leaks logged</small>
               <strong>{stats.n}</strong>
             </div>
-
             <div className="card">
               <small>Hours lost</small>
               <strong>{stats.hours.toFixed(1)}</strong>
-              <small>Estimated</small>
+              <small>Estimated from manual entries</small>
             </div>
-
             <div className="card">
               <small>Kicked out</small>
               <strong>{stats.kicked}</strong>
             </div>
-
             <div className="card">
               <small>SLAM rework hours</small>
-              <strong>{((stats.kicked * SLAM_MIN) / 60).toFixed(1)}</strong>
+              <strong>{(stats.kicked * SLAM_MIN / 60).toFixed(1)}</strong>
               <small>Estimated</small>
+            </div>
+            <div className="card">
+              <small>Replacement packages</small>
+              <strong>{stats.replaced}</strong>
+            </div>
+            <div className="card">
+              <small>Packed fine</small>
+              <strong>{stats.packedFine}</strong>
             </div>
           </div>
 
-          {stats.byDepartment.length > 0 && (
+          {stats.byDept.length > 0 && (
             <>
-              <h2>Leaks by department</h2>
+              <h2>Leaks by originating department</h2>
               <table>
                 <tbody>
-                  {stats.byDepartment.map(([key, count]) => (
-                    <tr key={key}>
-                      <td>{srcName(key)}</td>
-                      <td>{count}</td>
+                  {stats.byDept.map(([k, n]) => (
+                    <tr key={k}>
+                      <td>{k}</td>
+                      <td>{n}</td>
+                      <td>{pct(n)}%</td>
                     </tr>
                   ))}
                 </tbody>
@@ -440,10 +424,10 @@ export function LeakReport() {
               <h2>Busiest hours</h2>
               <table>
                 <tbody>
-                  {stats.byHour.map(([key, count]) => (
-                    <tr key={key}>
-                      <td>{key}</td>
-                      <td>{count}</td>
+                  {stats.byHour.map(([k, n]) => (
+                    <tr key={k}>
+                      <td>{k}</td>
+                      <td>{n}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -456,10 +440,10 @@ export function LeakReport() {
               <h2>Walls hit most</h2>
               <table>
                 <tbody>
-                  {stats.byWall.map(([key, count]) => (
-                    <tr key={key}>
-                      <td>{key}</td>
-                      <td>{count}</td>
+                  {stats.byWall.map(([k, n]) => (
+                    <tr key={k}>
+                      <td>{k}</td>
+                      <td>{n}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -470,7 +454,8 @@ export function LeakReport() {
           <p>
             <small>
               Outcomes: {Object.values(OUTCOME_NAME).join(', ')}.
-              Time lost is estimated from the selected time range.
+              Hours lost use the selected time range midpoint and are estimates.
+              This manual report is separate from the automatic simulation leak log.
             </small>
           </p>
         </>
