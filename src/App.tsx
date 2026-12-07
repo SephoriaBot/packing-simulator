@@ -41,7 +41,7 @@ const SLIDERS: [
 ][] = [
   ['wallsOpen', 'AFE walls open (of 14)', 1, 14, 1],
   ['otherWalls', 'Pack Batch and Problem Solve walls open', 0, 28, 1],
-  ['pickRate', 'Orders pick sends per minute', 5, 120, 1],
+  ['shipmentsPerHour', 'Shipments per hour', 100, 6000, 60],
   ['packers', `Packers working (of ${MAX_PACKERS})`, 0, MAX_PACKERS, 1],
   ['packerRate', 'Packer speed (items per hour)', 60, 300, 10],
   ['sorters', `Sorters working (of ${MAX_SORTERS})`, 0, MAX_SORTERS, 1],
@@ -476,34 +476,36 @@ export default function App() {
       }))
 
   const pflow = (): Flow => ({
-    t: 0,
-    free: Math.max(0, chutesOpen(pin) - pin.incomplete - pin.ready),
-    incomplete: pin.incomplete,
-    ready: pin.ready,
-    tote: pin.tote,
-    leaks: 0,
-    packed: 0,
-    diverted: 0,
-    elsewhere: 0,
-    held: 0,
-  })
+  t: 0,
+  free: Math.max(0, chutesOpen(pin) - pin.incomplete - pin.ready),
+  incomplete: pin.incomplete,
+  ready: pin.ready,
+  tote: pin.tote,
+  leaks: 0,
+  packed: 0,
+  diverted: 0,
+  elsewhere: 0,
+  held: 0,
+  divertedByDept: {},
+  elsewhereByDept: {},
+})
 
   const pctl: Controls = {
-    itemsPerOrder: pin.itemsPerOrder,
-    wallsOpen: pin.wallsOpen,
-    otherWalls: pin.otherWalls,
-    pickRate: pin.pickRate,
-    packers: pin.packers,
-    packerRate: pin.packerRate,
-    spStations: pin.spStations,
-    spArrivals: pin.spArrivals,
-    sorters: pin.sorters,
-    sorterRate: pin.sorterRate,
-    inductors: pin.inductors,
-    inductorRate: pin.inductorRate,
-    floorDown: pin.floorDown,
-    min99: pin.min99,
-  }
+  itemsPerOrder: pin.itemsPerOrder,
+  wallsOpen: pin.wallsOpen,
+  otherWalls: pin.otherWalls,
+  shipmentsPerHour: pin.shipmentsPerHour,
+  packers: pin.packers,
+  packerRate: pin.packerRate,
+  spStations: pin.spStations,
+  spArrivals: pin.spArrivals,
+  sorters: pin.sorters,
+  sorterRate: pin.sorterRate,
+  inductors: pin.inductors,
+  inductorRate: pin.inductorRate,
+  floorDown: pin.floorDown,
+  min99: pin.min99,
+}
 
   const options: { name: string; plan?: Plan }[] = [
     { name: 'Do nothing' },
