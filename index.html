@@ -67,9 +67,56 @@
       .slide { max-width: 720px; margin: 0 auto; padding: 24px 16px 8px; min-height: 60vh; }
       .slide h1 { font-size: 1.9rem; line-height: 1.15; margin: 0 0 16px; }
       .slide p, .slide li { font-size: 1.15rem; }
-      .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 16px 0; }
-      .step { background: var(--panel); border: 2px solid var(--line); border-radius: 8px; padding: 8px 12px; font-weight: 600; }
-      .step.hot { border-color: var(--tag); }
+      
+.steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 12px;
+  margin: 24px 0;
+}
+
+.steps > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 64px;
+  padding: 12px 8px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  border: 2px solid var(--line);
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.step.hot {
+  border-color: var(--tag);
+}
+
+@media (max-width: 600px) {
+  .steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .steps > span {
+    justify-content: center;
+  }
+
+  .step {
+    min-height: 58px;
+    font-size: .9rem;
+  }
+}
       .barrow { margin: 14px 0; }
       .barrow .meter { height: 14px; }
       .slidenav { display: flex; justify-content: space-between; align-items: center; gap: 8px; max-width: 720px; margin: 0 auto; padding: 12px 16px 24px; }
