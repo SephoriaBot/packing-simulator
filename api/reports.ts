@@ -23,68 +23,69 @@ async function ensureSchema() {
   `)
 }
 
-const validNumber = (value: unknown) =>
-  Number.isFinite(Number(value))
+const getBody = (req: any) =>
+  typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+
+const field = (body: any, snake: string, camel: string) =>
+  body?.[snake] ?? body?.[camel]
 
 export default async function handler(req: any, res: any) {
   try {
     await ensureSchema()
 
     if (req.method === 'POST') {
-      const body =
-        typeof req.body === 'string'
-          ? JSON.parse(req.body)
-          : req.body
+      const body = getBody(req)
+
+      const source = String(body?.source ?? '').trim()
+      const outcome = String(body?.outcome ?? '')
+      const lostMin = Number(field(body, 'lost_min', 'lostMin'))
+      const lostLabel = String(field(body, 'lost_label', 'lostLabel') ?? '')
+      const localDay = String(field(body, 'local_day', 'localDay') ?? '')
+      const localHour = Number(field(body, 'local_hour', 'localHour'))
+      const wall = body?.wall == null ? null : Number(body.wall)
+      const packer = body?.packer == null ? null : Number(body.packer)
 
       if (
-        !body ||
-        typeof body.source !== 'string' ||
-        !body.source.trim() ||
-        body.source.trim().toUpperCase() === 'AFE' ||
-        typeof body.outcome !== 'string' ||
-        !['packed_fine', 'replacement_found', 'kicked_out'].includes(
-          body.outcome,
-        ) ||
-        !validNumber(body.lost_min) ||
-        Number(body.lost_min) < 0 ||
-        typeof body.lost_label !== 'string' ||
-        typeof body.local_day !== 'string' ||
-        !validNumber(body.local_hour) ||
-        Number(body.local_hour) < 0 ||
-        Number(body.local_hour) > 23
+        !source ||
+        source.toUpperCase() === 'AFE' ||
+        !['packed_fine', 'replacement_found', 'kicked_out'].includes(outcome) ||
+        !Number.isFinite(lostMin) ||
+        lostMin < 0 ||
+        !lostLabel ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(localDay) ||
+        !Number.isInteger(localHour) ||
+        localHour < 0 ||
+        localHour > 23 ||
+        (wall !== null && (!Number.isInteger(wall) || wall < 1)) ||
+        (packer !== null && (!Number.isInteger(packer) || packer < 1))
       ) {
-        return res.status(400).json({
-          error: 'Invalid leak report.',
-        })
+        return res.status(400).json({ error: 'Invalid leak report.' })
       }
 
-      await db.execute({
+      const result = await db.execute({
         sql: `
           INSERT INTO leak_reports (
-            source,
-            outcome,
-            lost_min,
-            lost_label,
-            wall,
-            packer,
-            local_day,
-            local_hour
+            source, outcome, lost_min, lost_label,
+            wall, packer, local_day, local_hour
           )
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `,
         args: [
-          body.source.trim(),
-          body.outcome,
-          Number(body.lost_min),
-          body.lost_label,
-          body.wall == null ? null : Number(body.wall),
-          body.packer == null ? null : Number(body.packer),
-          body.local_day,
-          Number(body.local_hour),
+          source,
+          outcome,
+          lostMin,
+          lostLabel,
+          wall,
+          packer,
+          localDay,
+          localHour,
         ],
       })
 
-      return res.status(201).json({ ok: true })
+      return res.status(201).json({
+        ok: true,
+        id: Number(result.lastInsertRowid),
+      })
     }
 
     if (req.method === 'GET') {
@@ -96,17 +97,11 @@ export default async function handler(req: any, res: any) {
     }
 
     if (req.method === 'DELETE') {
-      const body =
-        typeof req.body === 'string'
-          ? JSON.parse(req.body)
-          : req.body
-
-      const id = Number(body?.id)
+      const body = getBody(req)
+      const id = Number(req.query?.id ?? body?.id)
 
       if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({
-          error: 'A valid report ID is required.',
-        })
+        return res.status(400).json({ error: 'A valid report ID is required.' })
       }
 
       await db.execute({
