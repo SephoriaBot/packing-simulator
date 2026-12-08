@@ -36,7 +36,6 @@ type Slider = {
 
 const SLIDERS: Slider[] = [
   { key: 'wallsOpen', label: 'AFE walls open (of 14)', min: 1, max: 14, step: 1 },
-  { key: 'otherWalls', label: 'Other department walls open', min: 0, max: 28, step: 1 },
   { key: 'shipmentsPerHour', label: 'Shipments per hour', min: 100, max: 6000, step: 60 },
   { key: 'packers', label: 'Packers working', min: 0, max: MAX_PACKERS, step: 1 },
   { key: 'packerRate', label: 'Base packer speed (items/hour)', min: 60, max: 300, step: 10 },
@@ -218,10 +217,8 @@ export default function App() {
     leaks: 0,
     packed: 0,
     diverted: 0,
-    elsewhere: 0,
     held: 0,
     divertedByDept: {},
-    elsewhereByDept: {},
     departmentQueues: {
       ...pin.departmentQueues,
       SMART_PACK: pin.tote,
@@ -231,7 +228,6 @@ export default function App() {
   const pinControls: Controls = {
     itemsPerOrder: pin.itemsPerOrder,
     wallsOpen: pin.wallsOpen,
-    otherWalls: pin.otherWalls,
     shipmentsPerHour: pin.shipmentsPerHour,
     packers: pin.packers,
     packerRate: pin.packerRate,
@@ -753,7 +749,7 @@ export default function App() {
                     <td>{names[key]}</td>
                     <td>
                       {currentSpeeds[key].toFixed(1)} orders/min
-                      {key === slowest && key !== 'pick' ? ' · Slowest' : ''}
+                      {key !== 'pick' && key === slowest ? ' · Slowest' : ''}
                     </td>
                   </tr>
                 )
