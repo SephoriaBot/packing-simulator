@@ -193,10 +193,7 @@ export default function App() {
 
   const pinFlow: Flow = {
     t: 0,
-    free: Math.max(
-      0,
-      chutesOpen(pin) - pin.incomplete - pin.ready,
-    ),
+    free: Math.max(0, chutesOpen(pin) - pin.incomplete - pin.ready),
     incomplete: pin.incomplete,
     ready: pin.ready,
     tote: pin.tote,
@@ -268,7 +265,6 @@ export default function App() {
         ...option,
         result: forecast(pinFlow, pinControls, option.plan),
       })),
-    // Forecast is recalculated when the Predict page renders.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [page, pin],
   )
@@ -298,7 +294,12 @@ export default function App() {
   const chuteCapacity = chutesOpen(ctl)
   const toteCapacity = smartPackCapacity(ctl)
 
-  // These are estimates based on the simulated cross-department rejections.
+  const nonAfeQueued = NON_AFE_DEPTS.reduce(
+    (total, dept) => total + (flow.departmentQueues?.[dept] ?? 0),
+    0,
+  )
+
+  // Estimates based on simulated cross-department rejections.
   const rejected = flow.diverted
   const recoveryHours = (rejected * recoveryAvg) / 60
   const laborCost = recoveryHours * hourlyRate
@@ -463,9 +464,9 @@ export default function App() {
             </div>
 
             <div className="card">
-              <small>Overflow sent to other areas</small>
-              <strong>{number(flow.elsewhere)}</strong>
-              <small>Modeled non-AFE department overflow</small>
+              <small>Non-AFE shipments still queued</small>
+              <strong>{number(nonAfeQueued)}</strong>
+              <small>Waiting in their department queues</small>
             </div>
           </div>
 
@@ -668,8 +669,6 @@ export default function App() {
                   Current queue: {number(flow.departmentQueues?.[dept] ?? 0)}
                   {' · '}
                   Sent to AFE: {number(flow.divertedByDept?.[dept] ?? 0)}
-                  {' · '}
-                  Sent elsewhere: {number(flow.elsewhereByDept?.[dept] ?? 0)}
                 </small>
               </div>
             ))}
