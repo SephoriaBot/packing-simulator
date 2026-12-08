@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { LogLeak, LeakReport } from './Leaks'
 import { Present } from './Present'
+import { NON_AFE_DEPTS } from './sim'
 import {
   DEFAULT_CTL,
   initial,
@@ -22,7 +23,10 @@ import {
 type Page = 'present' | 'log' | 'report' | 'sim' | 'predict'
 
 type Slider = {
-  key: Exclude<keyof Controls, 'floorDown' | 'min99' | 'departmentArrivals'>
+  key: Exclude<
+  keyof Controls,
+  'floorDown' | 'min99' | 'departmentArrivals' | 'departmentCapacities'
+>
   label: string
   min: number
   max: number
@@ -44,6 +48,23 @@ const SLIDERS: Slider[] = [
   { key: 'itemsPerOrder', label: 'Average items per order', min: 1, max: 6, step: 0.5 },
 ]
 
+const DEPARTMENT_LABELS: Record<string, string> = {
+  SMART_PACK: 'Smart Pack',
+  PACK_SINGLES: 'Pack Singles',
+  PACK_BATCH: 'Pack Batch',
+  PROBLEM_SOLVE: 'Problem Solve',
+  OTHER: 'Other',
+}
+
+const INITIAL_CTL: Controls = {
+  ...DEFAULT_CTL,
+  departmentArrivals: Object.fromEntries(
+    NON_AFE_DEPTS
+      .filter((dept) => dept !== 'SMART_PACK')
+      .map((dept) => [dept, 0]),
+  ),
+}
+
 const SCENARIOS: { name: string; patch: Partial<Controls> }[] = [
   { name: 'Normal day', patch: {} },
   { name: 'Floor goes down', patch: { floorDown: true } },
@@ -60,7 +81,7 @@ const minutes = (n: number | null) =>
 export default function App() {
   const [page, setPage] = useState<Page>('present')
   const [flow, setFlow] = useState<Flow>(() => initial(DEFAULT_CTL.wallsOpen))
-  const [ctl, setCtl] = useState<Controls>(DEFAULT_CTL)
+  const [ctl, setCtl] = useState<Controls>(INITIAL_CTL)
   const [running, setRunning] = useState(false)
   const [speed, setSpeed] = useState(5)
   const [theme, setTheme] = useState<'day' | 'night'>('day')
@@ -79,7 +100,7 @@ export default function App() {
     ready: number
     tote: number
   }>({
-    ...DEFAULT_CTL,
+    ...INITIAL_CTL,
     incomplete: 200,
     ready: 250,
     tote: 20,
@@ -109,8 +130,40 @@ export default function App() {
     setCtl((current) => ({ ...current, ...patch }))
   }
 
+  const updateDepartment = (
+    dept: string,
+    field: 'departmentArrivals' | 'departmentCapacities',
+    value: string,
+  ) => {
+    setCtl((current) => {
+      const values = { ...(current[field] ?? {}) }
+
+      if (value.trim() === '') {
+        delete values[dept]
+      } else {
+        const parsed = Number(value)
+        if (!Number.isFinite(parsed)) return current
+        values[dept] = Math.max(0, parsed)
+      }
+
+      return {
+        ...current,
+        [field]: values,
+      }
+    })
+  }
+
+  const updateDepartmentArrival = (dept: string, value: string) => {
+    if (dept === 'SMART_PACK') {
+      update({ spArrivals: Math.max(0, Number(value) || 0) })
+      return
+    }
+
+    updateDepartment(dept, 'departmentArrivals', value)
+  }
+
   const startScenario = (patch: Partial<Controls>) => {
-    const next = { ...DEFAULT_CTL, ...patch }
+    const next = { ...INITIAL_CTL, ...patch }
     setCtl(next)
     setFlow(initial(next.wallsOpen))
     setSpeed(5)
@@ -166,6 +219,8 @@ export default function App() {
     spArrivals: pin.spArrivals,
     floorDown: pin.floorDown,
     min99: pin.min99,
+    departmentArrivals: pin.departmentArrivals,
+departmentCapacities: pin.departmentCapacities,
   }
 
   const plans: { name: string; plan?: Plan }[] = [
@@ -551,6 +606,63 @@ export default function App() {
                   }
                 />
               </label>
+                        ))}
+
+            <h3>Non-AFE department flow</h3>
+
+            {NON_AFE_DEPTS.map((dept) => (
+              <div key={dept} className="department-settings">
+                <strong>{DEPARTMENT_LABELS[dept] ?? dept}</strong>
+
+                <label>
+                  Arrivals per minute
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    value={
+                      dept === 'SMART_PACK'
+                        ? ctl.spArrivals
+                        : ctl.departmentArrivals?.[dept] ?? 0
+                    }
+                    onChange={(event) =>
+                      updateDepartmentArrival(dept, event.target.value)
+                    }
+                  />
+                </label>
+
+                {dept === 'SMART_PACK' ? (
+                  <small>
+                    Capacity is determined by the Smart Pack tote stations setting.
+                  </small>
+                ) : (
+                  <label>
+                    Queue capacity (leave blank for unlimited)
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      placeholder="Unlimited"
+                      value={ctl.departmentCapacities?.[dept] ?? ''}
+                      onChange={(event) =>
+                        updateDepartment(
+                          dept,
+                          'departmentCapacities',
+                          event.target.value,
+                        )
+                      }
+                    />
+                  </label>
+                )}
+
+                <small>
+                  Current queue: {number(flow.departmentQueues?.[dept] ?? 0)}
+                  {' · '}
+                  Sent to AFE: {number(flow.divertedByDept?.[dept] ?? 0)}
+                  {' · '}
+                  Sent elsewhere: {number(flow.elsewhereByDept?.[dept] ?? 0)}
+                </small>
+              </div>
             ))}
 
             <h3>SLAM and recovery estimates</h3>

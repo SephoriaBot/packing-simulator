@@ -19,6 +19,9 @@ export type Flow = {
   held: number
   divertedByDept: Record<string, number>
   elsewhereByDept: Record<string, number>
+
+  // Independent queue for each non-AFE department.
+  departmentQueues?: Record<string, number>
 }
 
 export type Controls = {
@@ -37,9 +40,12 @@ export type Controls = {
   floorDown: boolean
   min99: boolean
 
-  // Optional department-specific arrival rates.
-  // Existing spArrivals remains the Smart Pack fallback.
+  // Arrival rates are shipments per minute.
   departmentArrivals?: Partial<Record<string, number>>
+
+  // Optional real capacity limits for departments.
+  // Smart Pack uses its known station capacity automatically.
+  departmentCapacities?: Partial<Record<string, number>>
 }
 
 export type Status = {
@@ -63,7 +69,7 @@ const emptyDepartmentCounts = () =>
     NON_AFE_DEPTS.map((dept) => [dept, 0]),
   ) as Record<string, number>
 
-const departmentArrivals = (c: Controls) => {
+const getDepartmentArrivals = (c: Controls) => {
   const arrivals = emptyDepartmentCounts()
 
   for (const dept of NON_AFE_DEPTS) {
@@ -77,6 +83,13 @@ const departmentArrivals = (c: Controls) => {
 
   return arrivals
 }
+
+const getDepartmentQueues = (f: Flow) => ({
+  ...emptyDepartmentCounts(),
+  ...f.departmentQueues,
+  SMART_PACK:
+    f.departmentQueues?.SMART_PACK ?? safe(f.tote),
+})
 
 export const chutesOpen = (c: { wallsOpen: number }) =>
   safe(c.wallsOpen) * PACKERS * CHUTES
@@ -102,12 +115,12 @@ export const initial = (wallsOpen = 8): Flow => {
     held: 0,
     divertedByDept: emptyDepartmentCounts(),
     elsewhereByDept: emptyDepartmentCounts(),
+    departmentQueues: emptyDepartmentCounts(),
   }
 }
 
 export function tick(f: Flow, c: Controls): Flow {
   const cap = chutesOpen(c)
-
   const wallsOpen = safe(c.wallsOpen)
   const otherWalls = safe(c.otherWalls)
 
@@ -159,60 +172,53 @@ export function tick(f: Flow, c: Controls): Flow {
     ? 0
     : Math.min(pickPerMinute, freeNow)
 
-  // Smart Pack is the only department with a modeled tote queue.
-  // Its station capacity and processing rate determine its overflow.
-  const arrivals = departmentArrivals(c)
-  const smartPackArrivals = arrivals.SMART_PACK ?? 0
+  // Track arrivals and queues independently by department.
+  const arrivals = getDepartmentArrivals(c)
+  const queues = getDepartmentQueues(f)
 
+  const nextQueues = { ...queues }
+
+  for (const dept of NON_AFE_DEPTS) {
+    nextQueues[dept] += arrivals[dept] ?? 0
+  }
+
+  // Smart Pack has a known processing rate and station capacity.
   const smartPackProcessed = Math.min(
-    safe(f.tote) + smartPackArrivals,
+    nextQueues.SMART_PACK ?? 0,
     safe(c.spStations) * SP_RATE,
   )
 
-  const toteBeforeOverflow = Math.max(
+  nextQueues.SMART_PACK = Math.max(
     0,
-    safe(f.tote) + smartPackArrivals - smartPackProcessed,
+    (nextQueues.SMART_PACK ?? 0) - smartPackProcessed,
   )
 
-  const overflow = Math.max(
-    0,
-    toteBeforeOverflow - smartPackCapacity(c),
-  )
+  // Determine overflow separately for every department.
+  const overflowByDept = emptyDepartmentCounts()
 
-  // Overflow routing is based on the relative open-wall counts.
-  // AFE capacity is additionally limited by available AFE chute space.
+  for (const dept of NON_AFE_DEPTS) {
+    const configuredCapacity = c.departmentCapacities?.[dept]
+
+    const capacity =
+      dept === 'SMART_PACK'
+        ? smartPackCapacity(c)
+        : configuredCapacity === undefined
+          ? Infinity
+          : safe(configuredCapacity)
+
+    overflowByDept[dept] = Math.max(
+      0,
+      nextQueues[dept] - capacity,
+    )
+  }
+
   const totalWalls = wallsOpen + otherWalls
+
   const afeShare =
     totalWalls > 0 ? wallsOpen / totalWalls : 0
 
   const otherShare =
     totalWalls > 0 ? otherWalls / totalWalls : 0
-
-  const toAFE = c.min99
-    ? 0
-    : Math.min(
-        overflow * afeShare,
-        Math.max(0, freeNow - release),
-      )
-
-  const toOthers = c.min99
-    ? 0
-    : overflow * otherShare
-
-  const tote = Math.max(
-    0,
-    toteBeforeOverflow - toAFE - toOthers,
-  )
-
-  const incomplete = Math.max(
-    0,
-    safe(f.incomplete) - done + release + toAFE,
-  )
-
-  const ready = Math.max(
-    0,
-    safe(f.ready) - packed + done,
-  )
 
   const divertedByDept = {
     ...emptyDepartmentCounts(),
@@ -224,20 +230,55 @@ export function tick(f: Flow, c: Controls): Flow {
     ...f.elsewhereByDept,
   }
 
-  // Only Smart Pack overflow is currently modeled.
-  // Do not distribute it across unrelated departments.
-  divertedByDept.SMART_PACK =
-    (divertedByDept.SMART_PACK ?? 0) + toAFE
+  let toAFE = 0
+  let toOthers = 0
 
-  elsewhereByDept.SMART_PACK =
-    (elsewhereByDept.SMART_PACK ?? 0) + toOthers
+  // Each department's overflow is routed and counted independently.
+  for (const dept of NON_AFE_DEPTS) {
+    const overflow = overflowByDept[dept]
+
+    if (overflow <= 0 || c.min99) continue
+
+    const afeRoom = Math.max(
+      0,
+      freeNow - release - toAFE,
+    )
+
+    const deptToAFE = Math.min(
+      overflow * afeShare,
+      afeRoom,
+    )
+
+    const deptToOthers = overflow * otherShare
+
+    toAFE += deptToAFE
+    toOthers += deptToOthers
+
+    nextQueues[dept] = Math.max(
+      0,
+      nextQueues[dept] - deptToAFE - deptToOthers,
+    )
+
+    divertedByDept[dept] += deptToAFE
+    elsewhereByDept[dept] += deptToOthers
+  }
+
+  const incomplete = Math.max(
+    0,
+    safe(f.incomplete) - done + release + toAFE,
+  )
+
+  const ready = Math.max(
+    0,
+    safe(f.ready) - packed + done,
+  )
 
   return {
     t: f.t + 1,
     free: Math.max(0, cap - incomplete - ready),
     incomplete,
     ready,
-    tote,
+    tote: nextQueues.SMART_PACK ?? 0,
     leaks: safe(f.leaks) * LEAK_STAY + toAFE,
     packed: safe(f.packed) + packed,
     diverted: safe(f.diverted) + toAFE,
@@ -245,6 +286,7 @@ export function tick(f: Flow, c: Controls): Flow {
     held: safe(f.held) + Math.max(0, pickPerMinute - release),
     divertedByDept,
     elsewhereByDept,
+    departmentQueues: nextQueues,
   }
 }
 
