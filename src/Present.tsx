@@ -1,5 +1,5 @@
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState } from 'react'
 import { DEFAULT_CTL, initial, tick, type Controls } from './flow'
 
 type Go = (page: 'log' | 'report' | 'pack' | 'sim' | 'predict') => void
@@ -11,22 +11,12 @@ const HOURLY_RATE = 22
 const UPGRADE_COST = 8
 const UPGRADE_EXPOSURE = 0.95
 
-const STEPS = [
-  'Pick',
-  'Induct',
-  'Sort',
-  'Chute',
-  'Pack',
-  'SLAM',
-  'Label / address',
-]
-
 const CAUSES: [string, number][] = [
-  ['Package not correct', 25],
-  ['Overweight or underweight', 25],
+  ['Incorrect package', 25],
+  ['Weight outside limits', 25],
   ['Wrong or unreadable label', 20],
-  ['Wrong box type used', 15],
-  ['Damaged', 15],
+  ['Wrong box type', 15],
+  ['Damaged package', 15],
 ]
 
 function run(patch: Partial<Controls>) {
@@ -38,19 +28,14 @@ function run(patch: Partial<Controls>) {
   }
 
   const leaks = f.diverted
-  const kicks =
-    leaks + Math.max(0, f.packed - leaks) * BASE_KICK
-
+  const kicks = leaks + Math.max(0, f.packed - leaks) * BASE_KICK
   const recoveryHours = (leaks * RECOVERY_MIN) / 60
   const laborCost = recoveryHours * HOURLY_RATE
   const upgradeCost = leaks * UPGRADE_COST * UPGRADE_EXPOSURE
 
   return {
-    packed: f.packed,
     leaks,
     kicks,
-    slamHours: (kicks * SLAM_MIN) / 60,
-    leakHours: (leaks * SLAM_MIN) / 60,
     leakShare: kicks ? leaks / kicks : 0,
     recoveryHours,
     laborCost,
@@ -97,347 +82,215 @@ export function Present({ go }: { go: Go }) {
       maximumFractionDigits: 0,
     })
 
-  const slides: { title: string; body: ReactNode }[] = [
+  const slides = [
     {
-      title: 'Cross-department shipments at AFE',
+      title: 'Cross-department routing leaks',
       body: (
         <>
           <p>
-            Shipments originating in another department sometimes end up
-            routed through an AFE wall. This creates extra handling,
-            automatic SLAM rejections, recovery work, and shipment delays.
+            A shipment belonging to another department gets routed through
+            an AFE wall. It is processed at the wrong department's station
+            and automatically rejected at SLAM.
           </p>
           <p>
-            This debugger models where those routing errors happen,
-            what they create downstream, and how preventing them could
-            reduce operational costs.
+            Each leak creates recovery work, extra handling, and potential
+            shipment delays.
           </p>
-          <p>
-            <small>
-              Simulation numbers are estimates based on adjustable
-              assumptions, not confirmed facility measurements.
-            </small>
-          </p>
+          <small>All simulation results are estimates, not facility measurements.</small>
         </>
       ),
     },
     {
-      title: 'What a cross-department leak is',
-      body: (
-        <>
-          <p>
-            A shipment belonging to a department other than AFE gets
-            routed to an AFE wall and processed there.
-          </p>
-          <p>
-            The issue is the shipment's <strong>originating department</strong>,
-            not whether its package happens to fit or whether its weight
-            is correct.
-          </p>
-          <p>
-            When that shipment reaches SLAM, it is automatically rejected
-            because it does not belong in the AFE process. It must be
-            recovered and repacked through the appropriate process.
-          </p>
-        </>
-      ),
-    },
-    {
-      title: 'Where the routing error is caught',
+      title: 'How a leak happens',
       body: (
         <>
           <div className="steps">
-            {STEPS.map((s, k) => (
-              <span key={s}>
-                <span className={`step ${k === 5 ? 'hot' : ''}`}>
-                  {s}
+            {['Pick', 'Induct', 'Sort', 'AFE wall / chute', 'Pack', 'SLAM'].map(
+              (step, index) => (
+                <span key={step}>
+                  <span className={`step ${index === 5 ? 'hot' : ''}`}>
+                    {step}
+                  </span>
+                  {index < 5 ? ' › ' : ''}
                 </span>
-                {k < STEPS.length - 1 ? ' ›' : ''}
-              </span>
-            ))}
+              ),
+            )}
           </div>
-
           <p>
-            The wall and chute are selected upstream. A shipment from
-            another department can therefore arrive at an AFE packing
-            station.
+            A shipment from another department is incorrectly routed to
+            an AFE wall and packed there.
           </p>
-
           <p>
-            <strong>SLAM is where the cross-department rejection occurs.</strong>
-            The shipment is identified as belonging to a different
-            department and is routed for recovery and repacking.
+            <strong>SLAM catches the error.</strong> The printer / URL
+            machine applies the label and address and performs the normal
+            weight check. The shipment is rejected because it belongs
+            to another department.
           </p>
-
           <p>
-            The normal weight check also occurs at SLAM, at the printer /
-            URL machine where the shipping label and address are applied.
-            It is not a pre-SLAM weight check at the AFE packing wall.
+            It must then be recovered and repacked through its correct
+            department.
           </p>
         </>
       ),
     },
     {
-      title: 'Why these shipments get routed to AFE',
+      title: 'Why it happens',
       body: (
         <>
           <p>
-            Other departments process their own work through their
-            respective stations and routing paths.
+            When another department backs up, its overflow can be routed
+            to an available AFE wall.
           </p>
-
           <p>
-            When those areas back up, shipments can be diverted to
-            available walls. If the routing sends a shipment to AFE,
-            it becomes a cross-department leak.
+            A shipment entering AFE from a non-AFE department becomes
+            a cross-department leak. Its package fit and weight do not
+            change its originating department.
           </p>
-
+          <p><strong>Four-hour simulation</strong></p>
           <p>
-            <strong>Four-hour simulation:</strong>
-          </p>
-
-          <p>
-            Normal day: about {n(normal.leaks)} cross-department shipments.
+            Normal conditions: {n(normal.leaks)} leaks.
             <br />
-            Smart Pack backed up: about {n(backed.leaks)} cross-department
-            shipments.
+            Smart Pack backed up: {n(backed.leaks)} leaks.
           </p>
-
-          <p>
-            <small>
-              These are simulated results, not actual shipment counts.
-            </small>
-          </p>
+          <small>Illustrative results using the current model settings.</small>
         </>
       ),
     },
     {
-      title: 'What the leaks cost operationally',
+      title: 'Operational impact',
       body: (
         <>
-          <p>
-            Every cross-department shipment processed through AFE is
-            rejected at SLAM and requires recovery and repacking.
-          </p>
-
           <Bar
-            label="Normal day"
+            label="Normal conditions"
             pct={pct(normal.leakShare)}
-            note={`${pct(normal.leakShare)}% of modeled kickouts are cross-department shipments`}
+            note={`${pct(normal.leakShare)}% of modeled kickouts`}
           />
-
           <Bar
             label="Smart Pack backed up"
             pct={pct(backed.leakShare)}
-            note={`${pct(backed.leakShare)}% of modeled kickouts are cross-department shipments`}
+            note={`${pct(backed.leakShare)}% of modeled kickouts`}
           />
-
           <p>
-            Normal day: about {normal.recoveryHours.toFixed(1)} recovery
-            hours.
+            Recovery time:
             <br />
-            Backed up: about {backed.recoveryHours.toFixed(1)} recovery
-            hours.
+            Normal: {normal.recoveryHours.toFixed(1)} hours.
+            <br />
+            Backed up: {backed.recoveryHours.toFixed(1)} hours.
           </p>
-
-          <p>
-            <small>
-              Recovery time uses an adjustable estimate of {RECOVERY_MIN}
-              minutes per shipment. The general SLAM intervention estimate
-              uses {SLAM_MIN} minutes per kickout. These are separate
-              estimates and should not be added together as though they
-              describe the same task.
-            </small>
-          </p>
+          <small>
+            Recovery assumes {RECOVERY_MIN} minutes per shipment.
+            General SLAM workload is estimated separately at {SLAM_MIN}
+            minutes per kickout.
+          </small>
         </>
       ),
     },
     {
-      title: 'The financial impact',
+      title: 'Estimated financial impact',
       body: (
         <>
-          <p>
-            Each rejected shipment can create additional labor and
-            shipping-upgrade exposure.
-          </p>
-
           <div className="cards">
             <div className="card">
-              <small>Normal-day recovery labor</small>
+              <small>Normal recovery labor</small>
               <strong>{money(normal.laborCost)}</strong>
-              <small>Estimated</small>
             </div>
-
             <div className="card">
-              <small>Normal-day upgrade exposure</small>
+              <small>Normal upgrade exposure</small>
               <strong>{money(normal.upgradeCost)}</strong>
-              <small>Estimated</small>
             </div>
-
             <div className="card">
-              <small>Normal-day combined impact</small>
+              <small>Normal total</small>
               <strong>{money(normal.totalImpact)}</strong>
-              <small>Estimated</small>
             </div>
-
             <div className="card">
-              <small>Backed-up combined impact</small>
+              <small>Backed-up total</small>
               <strong>{money(backed.totalImpact)}</strong>
-              <small>Estimated</small>
             </div>
           </div>
-
-          <p>
-            <small>
-              Example assumptions: {RECOVERY_MIN} minutes of recovery
-              per shipment, ${HOURLY_RATE}/hour labor, ${UPGRADE_COST}
-              average shipping upgrade, and {pct(UPGRADE_EXPOSURE)}%
-              expected upgrade-cost exposure. Actual costs can differ.
-            </small>
-          </p>
+          <small>
+            Assumptions: {RECOVERY_MIN} minutes recovery, ${HOURLY_RATE}/hour
+            labor, ${UPGRADE_COST} average shipping upgrade, and
+            {` ${pct(UPGRADE_EXPOSURE)}% `}upgrade exposure.
+            Actual costs may differ.
+          </small>
         </>
       ),
     },
     {
-      title: 'Shipment delays and CPT risk',
+      title: 'Shipment delays and other kickouts',
       body: (
         <>
           <p>
-            A cross-department rejection interrupts the shipment's normal
-            path. It has to be identified, recovered, and repacked before
-            it can continue.
+            Recovery and repacking interrupt the normal shipment path
+            and can put a shipment at risk of missing its CPT.
           </p>
-
           <p>
-            That creates additional handling time and can put the shipment
-            at risk of missing its CPT.
+            The model estimates shipments at risk; it does not claim
+            they definitely missed CPT.
           </p>
-
-          <p>
-            The debugger tracks these as <strong>shipments at risk</strong>.
-            That is not the same as confirming that a shipment actually
-            missed its CPT.
-          </p>
-        </>
-      ),
-    },
-    {
-      title: 'Other SLAM kickout causes',
-      body: (
-        <>
-          <p>
-            Cross-department routing is one issue. Other shipments can
-            also be rejected for ordinary package or label problems.
-          </p>
-
+          <p><strong>Other possible SLAM kickouts:</strong></p>
           {CAUSES.map(([name, share]) => (
-            <Bar
-              key={name}
-              label={name}
-              pct={share * 2}
-              note={`${share}%`}
-            />
+            <Bar key={name} label={name} pct={share * 2} note={`${share}%`} />
           ))}
-
-          <p>
-            <small>
-              These percentages are illustrative assumptions, not measured
-              facility data. They can be replaced when actual rejection
-              data is available.
-            </small>
-          </p>
+          <small>
+            Other kickout percentages are illustrative assumptions,
+            not measured facility data.
+          </small>
         </>
       ),
     },
     {
-      title: 'What could prevent the leaks',
+      title: 'Prevent and track leaks',
       body: (
         <>
           <p>
-            <strong>Upstream routing:</strong> prevent shipments from
-            being assigned to walls belonging to the wrong department.
+            <strong>Fix routing:</strong> keep shipments assigned to
+            their originating department.
           </p>
-
           <p>
-            <strong>Capacity planning:</strong> add capacity or hold work
-            in the originating department rather than diverting it to AFE.
+            <strong>Manage capacity:</strong> address backups before
+            overflow reaches AFE.
           </p>
-
           <p>
-            <strong>Early warning:</strong> use the Predict page to see
-            how staffing, station capacity, and incoming volume affect
-            backups and diversions.
+            <strong>Forecast:</strong> compare staffing, throughput,
+            and department capacity to identify potential backups.
           </p>
-
           <p>
-            <strong>Recovery tracking:</strong> record where shipments
-            originated and what extra handling they required.
+            <strong>Track incidents:</strong> record observed leaks
+            and review their causes and recovery impact.
           </p>
-        </>
-      ),
-    },
-    {
-      title: 'Track the evidence',
-      body: (
-        <>
-          <p>
-            The leak logger records manually observed incidents.
-            The report summarizes the recorded department, time loss,
-            and outcomes.
-          </p>
-
-          <p>
-            The simulation separately models automatic cross-department
-            rejections and their estimated operational and financial
-            impact.
-          </p>
-
-          <p>
-            <button className="act" onClick={() => go('log')}>
+          <div className="switches">
+            <button className="act" onClick={() => go('sim')}>
+              Run simulation
+            </button>
+            <button className="act alt" onClick={() => go('predict')}>
+              Open Predict
+            </button>
+            <button className="act alt" onClick={() => go('log')}>
               Log a leak
             </button>
             <button className="act alt" onClick={() => go('report')}>
-              See the report
+              View report
             </button>
-          </p>
-        </>
-      ),
-    },
-    {
-      title: 'Explore the debugger',
-      body: (
-        <>
-          <p>
-            <button className="act choice" onClick={() => go('pack')}>
-              Open the pack screen
-            </button>
-
-            <button className="act choice alt" onClick={() => go('sim')}>
-              Run the simulation
-            </button>
-
-            <button className="act choice alt" onClick={() => go('predict')}>
-              Forecast a backup
-            </button>
-          </p>
+          </div>
         </>
       ),
     },
   ]
 
-  const s = slides[i]
+  const slide = slides[i]
 
   return (
     <>
       <section className="slide">
-        <h1>{s.title}</h1>
-        {s.body}
+        <h1>{slide.title}</h1>
+        {slide.body}
       </section>
 
       <div className="slidenav">
         <button
           className="act alt"
-          onClick={() => setI(i - 1)}
+          onClick={() => setI((current) => Math.max(0, current - 1))}
           disabled={i === 0}
         >
           Back
@@ -446,7 +299,10 @@ export function Present({ go }: { go: Go }) {
         <span>{i + 1} of {slides.length}</span>
 
         {i < slides.length - 1 ? (
-          <button className="act" onClick={() => setI(i + 1)}>
+          <button
+            className="act"
+            onClick={() => setI((current) => current + 1)}
+          >
             Next
           </button>
         ) : (

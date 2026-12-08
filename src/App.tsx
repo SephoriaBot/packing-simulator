@@ -24,9 +24,9 @@ type Page = 'present' | 'log' | 'report' | 'sim' | 'predict'
 
 type Slider = {
   key: Exclude<
-  keyof Controls,
-  'floorDown' | 'min99' | 'departmentArrivals' | 'departmentCapacities'
->
+    keyof Controls,
+    'floorDown' | 'min99' | 'departmentArrivals' | 'departmentCapacities'
+  >
   label: string
   min: number
   max: number
@@ -99,11 +99,13 @@ export default function App() {
     incomplete: number
     ready: number
     tote: number
+    departmentQueues: Record<string, number>
   }>({
     ...INITIAL_CTL,
     incomplete: 200,
     ready: 250,
     tote: 20,
+    departmentQueues: {},
   })
 
   useEffect(() => {
@@ -183,6 +185,9 @@ export default function App() {
       incomplete: Math.round(flow.incomplete),
       ready: Math.round(flow.ready),
       tote: Math.round(flow.tote),
+      departmentQueues: {
+        ...flow.departmentQueues,
+      },
     }))
   }
 
@@ -202,6 +207,10 @@ export default function App() {
     held: 0,
     divertedByDept: {},
     elsewhereByDept: {},
+    departmentQueues: {
+      ...pin.departmentQueues,
+      SMART_PACK: pin.tote,
+    },
   }
 
   const pinControls: Controls = {
@@ -220,7 +229,7 @@ export default function App() {
     floorDown: pin.floorDown,
     min99: pin.min99,
     departmentArrivals: pin.departmentArrivals,
-departmentCapacities: pin.departmentCapacities,
+    departmentCapacities: pin.departmentCapacities,
   }
 
   const plans: { name: string; plan?: Plan }[] = [
@@ -456,7 +465,7 @@ departmentCapacities: pin.departmentCapacities,
             <div className="card">
               <small>Overflow sent to other areas</small>
               <strong>{number(flow.elsewhere)}</strong>
-              <small>Modeled Smart Pack overflow</small>
+              <small>Modeled non-AFE department overflow</small>
             </div>
           </div>
 
@@ -606,7 +615,7 @@ departmentCapacities: pin.departmentCapacities,
                   }
                 />
               </label>
-                        ))}
+            ))}
 
             <h3>Non-AFE department flow</h3>
 
