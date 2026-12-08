@@ -248,6 +248,26 @@ export default function App() {
     departmentCapacities: pin.departmentCapacities,
   }
 
+  const applyPredictToSimulation = () => {
+    const startingFlow = initial(pin.wallsOpen)
+
+    setRunning(false)
+    setCtl(pinControls)
+    setFlow({
+      ...startingFlow,
+      ...pinFlow,
+      departmentQueues: {
+        ...(startingFlow.departmentQueues ?? {}),
+        ...pin.departmentQueues,
+        SMART_PACK: pin.tote,
+      },
+    })
+    setNumberDrafts({})
+    setSpeed(5)
+    setPage('sim')
+    setRunning(true)
+  }
+
   const plans: { name: string; plan?: Plan }[] = [
     { name: 'Do nothing' },
     {
@@ -1079,6 +1099,10 @@ export default function App() {
               </label>
             ))}
           </details>
+
+          <button className="act" onClick={applyPredictToSimulation}>
+            Apply to Simulation
+          </button>
 
           {pin.incomplete + pin.ready > chutesOpen(pin) && (
             <p className="warn">
