@@ -36,6 +36,10 @@ export type Controls = {
   spArrivals: number
   floorDown: boolean
   min99: boolean
+
+  // Optional department-specific arrival rates.
+  // Existing spArrivals remains the Smart Pack fallback.
+  departmentArrivals?: Partial<Record<string, number>>
 }
 
 export type Status = {
@@ -51,39 +55,43 @@ const SORTERS_PER_WALL = 2
 const SP_RATE = 0.15
 const LEAK_STAY = 0.8
 
-export const chutesOpen = (c: { wallsOpen: number }) =>
-  c.wallsOpen * PACKERS * CHUTES
-
-export const smartPackCapacity = (c: Controls) =>
-  c.spStations * TOTE_SLOTS
+const safe = (n: number) =>
+  Number.isFinite(n) ? Math.max(0, n) : 0
 
 const emptyDepartmentCounts = () =>
   Object.fromEntries(
     NON_AFE_DEPTS.map((dept) => [dept, 0]),
   ) as Record<string, number>
 
-const distribute = (
-  amount: number,
-  current: Record<string, number>,
-) => {
-  const result = { ...current }
-  const share = amount / NON_AFE_DEPTS.length
+const departmentArrivals = (c: Controls) => {
+  const arrivals = emptyDepartmentCounts()
 
   for (const dept of NON_AFE_DEPTS) {
-    result[dept] = (result[dept] ?? 0) + share
+    const configured = c.departmentArrivals?.[dept]
+
+    arrivals[dept] =
+      dept === 'SMART_PACK' && configured === undefined
+        ? safe(c.spArrivals)
+        : safe(configured ?? 0)
   }
 
-  return result
+  return arrivals
 }
 
+export const chutesOpen = (c: { wallsOpen: number }) =>
+  safe(c.wallsOpen) * PACKERS * CHUTES
+
+export const smartPackCapacity = (c: Controls) =>
+  safe(c.spStations) * TOTE_SLOTS
+
 export const initial = (wallsOpen = 8): Flow => {
-  const cap = wallsOpen * PACKERS * CHUTES
+  const cap = chutesOpen({ wallsOpen })
   const incomplete = Math.round(cap * 0.15)
   const ready = Math.round(cap * 0.2)
 
   return {
     t: 0,
-    free: cap - incomplete - ready,
+    free: Math.max(0, cap - incomplete - ready),
     incomplete,
     ready,
     tote: 0,
@@ -100,79 +108,129 @@ export const initial = (wallsOpen = 8): Flow => {
 export function tick(f: Flow, c: Controls): Flow {
   const cap = chutesOpen(c)
 
+  const wallsOpen = safe(c.wallsOpen)
+  const otherWalls = safe(c.otherWalls)
+
   const packers = Math.min(
-    c.packers,
-    c.wallsOpen * PACKERS,
+    safe(c.packers),
+    wallsOpen * PACKERS,
   )
 
   const sorters = Math.min(
-    c.sorters,
-    c.wallsOpen * SORTERS_PER_WALL,
+    safe(c.sorters),
+    wallsOpen * SORTERS_PER_WALL,
   )
+
+  const itemsPerOrder = Math.max(1, safe(c.itemsPerOrder))
+  const packerRate = safe(c.packerRate)
+  const sorterRate = safe(c.sorterRate)
+  const inductorRate = safe(c.inductorRate)
 
   const packed = Math.min(
-    f.ready,
-    Math.round(
-      (packers * c.packerRate) /
-      60 /
-      c.itemsPerOrder,
-    ),
+    safe(f.ready),
+    (packers * packerRate) / 60 / itemsPerOrder,
   )
 
-  const freeNow =
-    Math.max(0, cap - f.incomplete - f.ready) + packed
+  const freeNow = Math.max(
+    0,
+    cap - safe(f.incomplete) - safe(f.ready) + packed,
+  )
 
   const pressure =
-    f.ready > PPW_LIMIT * c.wallsOpen ? 0.5 : 1
+    safe(f.ready) > PPW_LIMIT * wallsOpen && wallsOpen > 0
+      ? 0.5
+      : 1
 
   const sortCapacity = Math.min(
-    (sorters * c.sorterRate) /
-      60 /
-      c.itemsPerOrder,
-    (c.inductors * c.inductorRate) /
-      60 /
-      c.itemsPerOrder,
+    (sorters * sorterRate) / 60 / itemsPerOrder,
+    (safe(c.inductors) * inductorRate) / 60 / itemsPerOrder,
   )
 
   const done = c.floorDown
     ? 0
-    : Math.min(f.incomplete, sortCapacity * pressure)
+    : Math.min(
+        safe(f.incomplete),
+        sortCapacity * pressure,
+      )
 
-  const pickPerMinute = c.shipmentsPerHour / 60
+  const pickPerMinute = safe(c.shipmentsPerHour) / 60
 
   const release = c.min99
     ? 0
     : Math.min(pickPerMinute, freeNow)
 
-  let tote = Math.max(
+  // Smart Pack is the only department with a modeled tote queue.
+  // Its station capacity and processing rate determine its overflow.
+  const arrivals = departmentArrivals(c)
+  const smartPackArrivals = arrivals.SMART_PACK ?? 0
+
+  const smartPackProcessed = Math.min(
+    safe(f.tote) + smartPackArrivals,
+    safe(c.spStations) * SP_RATE,
+  )
+
+  const toteBeforeOverflow = Math.max(
     0,
-    f.tote + c.spArrivals - c.spStations * SP_RATE,
+    safe(f.tote) + smartPackArrivals - smartPackProcessed,
   )
 
   const overflow = Math.max(
     0,
-    tote - smartPackCapacity(c),
+    toteBeforeOverflow - smartPackCapacity(c),
   )
 
-  const share =
-    c.wallsOpen /
-    Math.max(1, c.wallsOpen + c.otherWalls)
+  // Overflow routing is based on the relative open-wall counts.
+  // AFE capacity is additionally limited by available AFE chute space.
+  const totalWalls = wallsOpen + otherWalls
+  const afeShare =
+    totalWalls > 0 ? wallsOpen / totalWalls : 0
+
+  const otherShare =
+    totalWalls > 0 ? otherWalls / totalWalls : 0
 
   const toAFE = c.min99
     ? 0
     : Math.min(
-        overflow * share,
+        overflow * afeShare,
         Math.max(0, freeNow - release),
       )
 
   const toOthers = c.min99
     ? 0
-    : overflow * (1 - share)
+    : overflow * otherShare
 
-  tote = Math.max(0, tote - toAFE - toOthers)
+  const tote = Math.max(
+    0,
+    toteBeforeOverflow - toAFE - toOthers,
+  )
 
-  const incomplete = f.incomplete - done + release + toAFE
-  const ready = f.ready - packed + done
+  const incomplete = Math.max(
+    0,
+    safe(f.incomplete) - done + release + toAFE,
+  )
+
+  const ready = Math.max(
+    0,
+    safe(f.ready) - packed + done,
+  )
+
+  const divertedByDept = {
+    ...emptyDepartmentCounts(),
+    ...f.divertedByDept,
+  }
+
+  const elsewhereByDept = {
+    ...emptyDepartmentCounts(),
+    ...f.elsewhereByDept,
+  }
+
+  // Only Smart Pack overflow is currently modeled.
+  // Do not distribute it across unrelated departments.
+  divertedByDept.SMART_PACK =
+    (divertedByDept.SMART_PACK ?? 0) + toAFE
+
+  elsewhereByDept.SMART_PACK =
+    (elsewhereByDept.SMART_PACK ?? 0) + toOthers
 
   return {
     t: f.t + 1,
@@ -180,19 +238,19 @@ export function tick(f: Flow, c: Controls): Flow {
     incomplete,
     ready,
     tote,
-    leaks: f.leaks * LEAK_STAY + toAFE,
-    packed: f.packed + packed,
-    diverted: f.diverted + toAFE,
-    elsewhere: f.elsewhere + toOthers,
-    held: f.held + Math.max(0, pickPerMinute - release),
-    divertedByDept: distribute(toAFE, f.divertedByDept),
-    elsewhereByDept: distribute(toOthers, f.elsewhereByDept),
+    leaks: safe(f.leaks) * LEAK_STAY + toAFE,
+    packed: safe(f.packed) + packed,
+    diverted: safe(f.diverted) + toAFE,
+    elsewhere: safe(f.elsewhere) + toOthers,
+    held: safe(f.held) + Math.max(0, pickPerMinute - release),
+    divertedByDept,
+    elsewhereByDept,
   }
 }
 
 export function status(f: Flow, c: Controls): Status {
   const cap = chutesOpen(c)
-  const readyLimit = PPW_LIMIT * c.wallsOpen
+  const readyLimit = PPW_LIMIT * safe(c.wallsOpen)
 
   if (f.free < cap * 0.02) {
     if (c.floorDown) {
@@ -267,29 +325,29 @@ export function forecast(
     held: 0,
   }
 
-  for (let m = 0; m < horizon; m++) {
-    if (plan && m === plan.at) {
+  for (let minute = 0; minute < horizon; minute++) {
+    if (plan && minute === plan.at) {
       c = { ...c, ...plan.patch }
     }
 
     f = tick(f, c)
 
-    const s = status(f, c)
+    const currentStatus = status(f, c)
 
-    if (out.warnIn === null && s.level !== 'ok') {
-      out.warnIn = m + 1
+    if (out.warnIn === null && currentStatus.level !== 'ok') {
+      out.warnIn = minute + 1
     }
 
     if (
       out.leaksIn === null &&
       f.diverted - start.diverted > 0.5
     ) {
-      out.leaksIn = m + 1
+      out.leaksIn = minute + 1
     }
 
-    if (out.lockIn === null && s.level === 'lock') {
-      out.lockIn = m + 1
-      out.lockText = s.text
+    if (out.lockIn === null && currentStatus.level === 'lock') {
+      out.lockIn = minute + 1
+      out.lockText = currentStatus.text
     }
   }
 
@@ -300,27 +358,30 @@ export function forecast(
 }
 
 export const speeds = (c: Controls) => ({
-  pick: c.shipmentsPerHour / 60,
+  pick: safe(c.shipmentsPerHour) / 60,
+
   inductors:
-    (c.inductors * c.inductorRate) /
+    (safe(c.inductors) * safe(c.inductorRate)) /
     60 /
-    c.itemsPerOrder,
+    Math.max(1, safe(c.itemsPerOrder)),
+
   sorters:
     (Math.min(
-      c.sorters,
-      c.wallsOpen * SORTERS_PER_WALL,
+      safe(c.sorters),
+      safe(c.wallsOpen) * SORTERS_PER_WALL,
     ) *
-      c.sorterRate) /
+      safe(c.sorterRate)) /
     60 /
-    c.itemsPerOrder,
+    Math.max(1, safe(c.itemsPerOrder)),
+
   packers:
     (Math.min(
-      c.packers,
-      c.wallsOpen * PACKERS,
+      safe(c.packers),
+      safe(c.wallsOpen) * PACKERS,
     ) *
-      c.packerRate) /
+      safe(c.packerRate)) /
     60 /
-    c.itemsPerOrder,
+    Math.max(1, safe(c.itemsPerOrder)),
 })
 
 export const DEFAULT_CTL: Controls = {

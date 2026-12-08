@@ -92,10 +92,11 @@ export const PKGS: Pkg[] = [
   { id: 'SINGLES', label: 'Singles package', weight: 25, cap: 99, dept: 'PACK_SINGLES' },
 ]
 
-export const pkgOf = (id: string) => PKGS.find((p) => p.id === id)
+export const pkgOf = (id: string) =>
+  PKGS.find((pkg) => pkg.id === id)
 
 export const fitting = (size: number) =>
-  PKGS.filter((p) => p.dept === 'AFE' && p.cap >= size)
+  PKGS.filter((pkg) => pkg.dept === 'AFE' && pkg.cap >= size)
 
 export const spotIdx = (wall: number, packer: number, chute: number) =>
   ((wall - 1) * PACKERS + (packer - 1)) * CHUTES + (chute - 1)
@@ -115,50 +116,69 @@ const SKUS = [
 
 function shuffle<T>(items: T[]): T[] {
   const result = [...items]
+
   for (let i = result.length - 1; i > 0; i--) {
     const j = rnd(i + 1)
     ;[result[i], result[j]] = [result[j], result[i]]
   }
+
   return result
 }
 
-export function build(o: Opts): Scenario {
+const clampInt = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.floor(Number.isFinite(value) ? value : 0)))
+
+/**
+ * Builds a station-level layout for the legacy pack-screen view.
+ *
+ * `leaks` is the number of non-AFE-origin shipments incorrectly routed
+ * onto AFE chutes. These shipments are still rejected later at SLAM.
+ */
+export function build(options: Opts): Scenario {
   const spots: Spot[] = []
 
-  for (let w = 1; w <= WALLS; w++) {
-    for (let p = 1; p <= PACKERS; p++) {
-      for (let c = 1; c <= CHUTES; c++) {
-        spots.push({ wall: w, packer: p, chute: c, items: [] })
+  for (let wall = 1; wall <= WALLS; wall++) {
+    for (let packer = 1; packer <= PACKERS; packer++) {
+      for (let chute = 1; chute <= CHUTES; chute++) {
+        spots.push({ wall, packer, chute, items: [] })
       }
     }
   }
 
-  const free = shuffle(spots.filter((s) => s.wall <= o.wallsOpen))
-  const n = Math.min(Math.max(0, Math.floor(o.ready)), free.length)
-  const leaks = Math.min(Math.max(0, Math.floor(o.leaks)), n)
+  const wallsOpen = clampInt(options.wallsOpen, 0, WALLS)
+  const available = shuffle(
+    spots.filter((spot) => spot.wall <= wallsOpen),
+  )
 
-  const departments = (o.departments?.length
-    ? o.departments
-    : [...NON_AFE_DEPTS]
-  ).filter((d) => d !== 'AFE')
+  const orderCount = clampInt(options.ready, 0, available.length)
+  const leakCount = clampInt(options.leaks, 0, orderCount)
+
+  const departments = (
+    options.departments?.length
+      ? options.departments
+      : [...NON_AFE_DEPTS]
+  ).filter((dept) => dept && dept !== 'AFE')
 
   const orders: Order[] = []
 
-  for (let k = 0; k < n; k++) {
+  for (let index = 0; index < orderCount; index++) {
     const dept: Dept =
-      k < leaks
-        ? departments[k % departments.length] ?? 'OTHER'
+      index < leakCount
+        ? departments[index % Math.max(1, departments.length)] ?? 'OTHER'
         : 'AFE'
 
-    const spot = free.pop()!
-    const id = `ORD-${1000 + k}`
+    const spot = available.pop()
+    if (!spot) break
+
+    const id = `ORD-${1000 + index}`
 
     const items: Item[] = Array.from(
       { length: 1 + rnd(4) },
-      (_, i) => {
+      (_, itemIndex) => {
         const size = 1 + rnd(3)
+
         return {
-          id: `${id}-${i + 1}`,
+          id: `${id}-${itemIndex + 1}`,
           orderId: id,
           sku: SKUS[rnd(SKUS.length)],
           size,
@@ -167,17 +187,17 @@ export function build(o: Opts): Scenario {
       },
     )
 
-    const total = items.reduce((a, i) => a + i.size, 0)
-    const suitable = fitting(total)
+    const totalSize = items.reduce((total, item) => total + item.size, 0)
+    const suitablePackages = fitting(totalSize)
 
     const pkg =
       dept === 'AFE'
-        ? suitable[0]?.id ?? 'BOX220'
+        ? suitablePackages[0]?.id ?? 'BOX220'
         : dept === 'SMART_PACK'
           ? 'JIFFY'
           : 'SINGLES'
 
-    orders.push({
+    const order: Order = {
       id,
       dept,
       wall: spot.wall,
@@ -186,54 +206,24 @@ export function build(o: Opts): Scenario {
       pkg,
       items,
       overflow: dept !== 'AFE',
-    })
+    }
 
-    const base = spotIdx(spot.wall, spot.packer, 1)
+    orders.push(order)
 
-    items.forEach((it) => {
-      let chute = spot.chute - 1
+    const stationStart = spotIdx(spot.wall, spot.packer, 1)
+    const assignedChute = spot.chute - 1
 
-      if (Math.random() < o.sorterErr) {
-        chute = (chute + 1 + rnd(CHUTES - 1)) % CHUTES
+    for (const item of items) {
+      let targetChute = assignedChute
+
+      if (Math.random() < Math.max(0, Math.min(1, options.sorterErr))) {
+        targetChute =
+          (assignedChute + 1 + rnd(CHUTES - 1)) % CHUTES
       }
 
-      spots[base + chute].items.push(it)
-    })
+      spots[stationStart + targetChute].items.push(item)
+    }
   }
 
   return { orders, spots }
-}
-
-// Kept for the existing package-weight experiment.
-// Cross-department SLAM rejections are tracked separately.
-export function leakKickoutRate(tolerance: number, trials = 3000): number {
-  let bad = 0
-
-  for (let i = 0; i < trials; i++) {
-    let total = 0
-    let items = 0
-
-    for (let k = 0, n = 1 + rnd(4); k < n; k++) {
-      const size = 1 + rnd(3)
-      total += size
-      items += size * 60 + rnd(60)
-    }
-
-    const assigned = pkgOf(
-      Math.random() < 0.5 ? 'JIFFY' : 'SINGLES',
-    )!.weight
-
-    const expected = items + assigned + DUNNAGE
-    let best = Infinity
-
-    for (const p of fitting(total).slice(0, 6)) {
-      for (const d of [0, 8, DUNNAGE]) {
-        best = Math.min(best, Math.abs(items + p.weight + d - expected))
-      }
-    }
-
-    if (best > tolerance) bad++
-  }
-
-  return bad / trials
 }
