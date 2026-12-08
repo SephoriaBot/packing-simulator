@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { LogLeak, LeakReport } from './Leaks'
 import { Present } from './Present'
 import { NON_AFE_DEPTS } from './sim'
+import { BusinessCase } from './BusinessCase'
 import {
   DEFAULT_CTL,
   initial,
@@ -20,7 +21,7 @@ import {
   type Plan,
 } from './flow'
 
-type Page = 'present' | 'log' | 'report' | 'sim' | 'predict'
+type Page = 'present' | 'log' | 'report' | 'sim' | 'predict' | 'business'
 
 type Slider = {
   key: Exclude<
@@ -375,6 +376,14 @@ export default function App() {
         >
           Predict
         </button>
+
+        <button
+  className={page === 'business' ? 'on' : ''}
+  onClick={() => setPage('business')}
+>
+  Business case
+</button>
+
       </nav>
 
       {page === 'present' ? (
@@ -791,8 +800,10 @@ export default function App() {
             </p>
           </details>
         </section>
-      ) : (
-        <section className="sim">
+      ) : page === 'business' ? (
+  <BusinessCase />
+) : (
+  <section className="sim">
           <p>
             Enter current operating conditions to forecast chute pressure
             and compare possible interventions.
