@@ -15,10 +15,8 @@ export type Flow = {
   leaks: number
   packed: number
   diverted: number
-  elsewhere: number
   held: number
   divertedByDept: Record<string, number>
-  elsewhereByDept: Record<string, number>
   departmentQueues?: Record<string, number>
 
   // Individual packer performance for the current minute.
@@ -34,7 +32,6 @@ export type Flow = {
 export type Controls = {
   itemsPerOrder: number
   wallsOpen: number
-  otherWalls: number
   shipmentsPerHour: number
   packers: number
   packerRate: number
@@ -64,8 +61,8 @@ const SORTERS_PER_WALL = 2
 const SP_RATE = 0.15
 const DEFAULT_PACKER_VARIATION = 0.2
 
-const safe = (n: number) =>
-  Number.isFinite(n) ? Math.max(0, n) : 0
+const safe = (n: number | undefined) =>
+  n !== undefined && Number.isFinite(n) ? Math.max(0, n) : 0
 
 const emptyDepartmentCounts = () =>
   Object.fromEntries(
@@ -87,7 +84,7 @@ const getDepartmentArrivals = (c: Controls) => {
   return arrivals
 }
 
-const getDepartmentQueues = (f: Flow) => ({
+const getDepartmentQueues = (f: Flow): Record<string, number> => ({
   ...emptyDepartmentCounts(),
   ...f.departmentQueues,
   SMART_PACK:
@@ -114,10 +111,8 @@ export const initial = (wallsOpen = 8): Flow => {
     leaks: 0,
     packed: 0,
     diverted: 0,
-    elsewhere: 0,
     held: 0,
     divertedByDept: emptyDepartmentCounts(),
-    elsewhereByDept: emptyDepartmentCounts(),
     departmentQueues: emptyDepartmentCounts(),
     packerRates: [],
     packerOutput: [],
@@ -319,11 +314,6 @@ export function tick(f: Flow, c: Controls): Flow {
     ...f.divertedByDept,
   }
 
-  const elsewhereByDept = {
-    ...emptyDepartmentCounts(),
-    ...f.elsewhereByDept,
-  }
-
   let toAFE = 0
 
   // Non-AFE overflow can enter AFE only during normal operation.
@@ -387,12 +377,10 @@ export function tick(f: Flow, c: Controls): Flow {
     leaks: safe(f.leaks) + toAFE,
     packed: safe(f.packed) + packed,
     diverted: safe(f.diverted) + toAFE,
-    elsewhere: safe(f.elsewhere),
     held:
       safe(f.held) +
       Math.max(0, pickPerMinute - release),
     divertedByDept,
-    elsewhereByDept,
     departmentQueues: nextQueues,
 
     packerRates: packerResult.rates,
@@ -578,7 +566,6 @@ export const speeds = (c: Controls) => {
 export const DEFAULT_CTL: Controls = {
   itemsPerOrder: 2.5,
   wallsOpen: 8,
-  otherWalls: 8,
   shipmentsPerHour: 1560,
   packers: 40,
   packerRate: 100,
