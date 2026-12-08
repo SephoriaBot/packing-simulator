@@ -87,6 +87,19 @@ export default function App() {
   const [running, setRunning] = useState(false)
   const [speed, setSpeed] = useState(5)
   const [theme, setTheme] = useState<'day' | 'night'>('day')
+  const [numberDrafts, setNumberDrafts] = useState<Record<string, string>>({})
+
+  const draftValue = (key: string, fallback: number) =>
+    numberDrafts[key] ?? String(fallback)
+
+  const updateDraft = (
+    key: string,
+    value: string,
+    commit: (value: string) => void,
+  ) => {
+    setNumberDrafts((current) => ({ ...current, [key]: value }))
+    commit(value === '' ? '0' : value)
+  }
 
   const [baseKick, setBaseKick] = useState(0.17)
   const [slamMin, setSlamMin] = useState(5)
@@ -170,6 +183,7 @@ export default function App() {
     const next = { ...INITIAL_CTL, ...patch }
     setCtl(next)
     setFlow(initial(next.wallsOpen))
+    setNumberDrafts({})
     setSpeed(5)
     setRunning(true)
     setPage('sim')
@@ -178,9 +192,11 @@ export default function App() {
   const reset = () => {
     setRunning(false)
     setFlow(initial(ctl.wallsOpen))
+    setNumberDrafts({})
   }
 
   const copyFromSimulation = () => {
+    setNumberDrafts({})
     setPin((current) => ({
       ...current,
       ...ctl,
@@ -770,13 +786,18 @@ export default function App() {
                     type="number"
                     min={0}
                     step={0.1}
-                    value={
+                    value={draftValue(
+                      `arrival-${dept}`,
                       dept === 'SMART_PACK'
                         ? ctl.spArrivals
-                        : ctl.departmentArrivals?.[dept] ?? 0
-                    }
+                        : ctl.departmentArrivals?.[dept] ?? 0,
+                    )}
                     onChange={(event) =>
-                      updateDepartmentArrival(dept, event.target.value)
+                      updateDraft(
+                        `arrival-${dept}`,
+                        event.target.value,
+                        (value) => updateDepartmentArrival(dept, value),
+                      )
                     }
                   />
                 </label>
@@ -932,7 +953,19 @@ export default function App() {
           </details>
         </section>
       ) : page === 'business' ? (
-        <BusinessCase />
+        <BusinessCase
+          simulation={{
+            elapsedMinutes: flow.t,
+            leaks: flow.diverted,
+            packed: flow.packed,
+            incomplete: flow.incomplete,
+            ready: flow.ready,
+            min99Active: ctl.min99,
+            min99Minutes: flow.min99Minutes ?? 0,
+            min99Cleared: flow.min99Cleared ?? 0,
+            min99Deferred: flow.min99Deferred ?? 0,
+          }}
+        />
       ) : (
         <section className="sim">
           <p>
@@ -949,9 +982,11 @@ export default function App() {
             <input
               type="number"
               min={0}
-              value={pin.incomplete}
+              value={draftValue('pin-incomplete', pin.incomplete)}
               onChange={(event) =>
-                setPinNumber('incomplete', event.target.value)
+                updateDraft('pin-incomplete', event.target.value, (value) =>
+                  setPinNumber('incomplete', value),
+                )
               }
             />
           </label>
@@ -961,9 +996,11 @@ export default function App() {
             <input
               type="number"
               min={0}
-              value={pin.ready}
+              value={draftValue('pin-ready', pin.ready)}
               onChange={(event) =>
-                setPinNumber('ready', event.target.value)
+                updateDraft('pin-ready', event.target.value, (value) =>
+                  setPinNumber('ready', value),
+                )
               }
             />
           </label>
@@ -973,9 +1010,11 @@ export default function App() {
             <input
               type="number"
               min={0}
-              value={pin.tote}
+              value={draftValue('pin-tote', pin.tote)}
               onChange={(event) =>
-                setPinNumber('tote', event.target.value)
+                updateDraft('pin-tote', event.target.value, (value) =>
+                  setPinNumber('tote', value),
+                )
               }
             />
           </label>
@@ -1016,25 +1055,25 @@ export default function App() {
                   type="number"
                   min={0}
                   step={slider.step}
-                  value={
+                  value={draftValue(
+                    `pin-${slider.key}`,
                     slider.key === 'packerVariation'
                       ? Number(pin[slider.key] ?? 0) * 100
-                      : Number(pin[slider.key])
-                  }
+                      : Number(pin[slider.key]),
+                  )}
                   onChange={(event) =>
-                    setPin((current) => ({
-                      ...current,
-                      [slider.key]:
-                        slider.key === 'packerVariation'
-                          ? Math.max(
-                              0,
-                              Number(event.target.value) || 0,
-                            ) / 100
-                          : Math.max(
-                              0,
-                              Number(event.target.value) || 0,
-                            ),
-                    }))
+                    updateDraft(
+                      `pin-${slider.key}`,
+                      event.target.value,
+                      (value) =>
+                        setPin((current) => ({
+                          ...current,
+                          [slider.key]:
+                            slider.key === 'packerVariation'
+                              ? Math.max(0, Number(value) || 0) / 100
+                              : Math.max(0, Number(value) || 0),
+                        })),
+                    )
                   }
                 />
               </label>

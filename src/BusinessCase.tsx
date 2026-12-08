@@ -1,12 +1,30 @@
 
 import { useMemo, useState } from 'react'
 
+export type BusinessCaseSimulation = {
+  elapsedMinutes: number
+  leaks: number
+  packed: number
+  incomplete: number
+  ready: number
+  min99Active: boolean
+  min99Minutes: number
+  min99Cleared: number
+  min99Deferred: number
+}
+
+type BusinessCaseProps = {
+  simulation?: BusinessCaseSimulation
+}
+
+type EditableNumber = number | ''
+
 type Proposal = {
   id: number
   name: string
-  reduction: number
-  implementationCost: number
-  annualCost: number
+  reduction: EditableNumber
+  implementationCost: EditableNumber
+  annualCost: EditableNumber
   pros: string
   cons: string
 }
@@ -20,7 +38,7 @@ const money = (value: number) =>
 
 const number = (value: number) => Math.round(value).toLocaleString()
 
-const numeric = (value: string) =>
+const numeric = (value: string | number) =>
   Math.max(0, Number(value) || 0)
 
 const INITIAL_PROPOSALS: Proposal[] = [
@@ -35,21 +53,22 @@ const INITIAL_PROPOSALS: Proposal[] = [
   },
 ]
 
-export function BusinessCase() {
-  const [leaksPerDay, setLeaksPerDay] = useState(0)
-  const [operatingDays, setOperatingDays] = useState(250)
-  const [upgradeExposure, setUpgradeExposure] = useState(95)
-  const [upgradeCost, setUpgradeCost] = useState(8)
-  const [recoveryMinutes, setRecoveryMinutes] = useState(5)
-  const [hourlyRate, setHourlyRate] = useState(22)
+export function BusinessCase({ simulation }: BusinessCaseProps) {
+  const [leaksPerDay, setLeaksPerDay] = useState('0')
+  const [operatingDays, setOperatingDays] = useState('250')
+  const [upgradeExposure, setUpgradeExposure] = useState('95')
+  const [upgradeCost, setUpgradeCost] = useState('8')
+  const [recoveryMinutes, setRecoveryMinutes] = useState('5')
+  const [hourlyRate, setHourlyRate] = useState('22')
 
   const [proposals, setProposals] = useState(INITIAL_PROPOSALS)
   const [nextId, setNextId] = useState(2)
 
   const baseline = useMemo(() => {
-    const annualLeaks = leaksPerDay * operatingDays
-    const laborPerLeak = (recoveryMinutes / 60) * hourlyRate
-    const upgradePerLeak = upgradeCost * (upgradeExposure / 100)
+    const annualLeaks = numeric(leaksPerDay) * Math.min(366, numeric(operatingDays))
+    const laborPerLeak = (numeric(recoveryMinutes) / 60) * numeric(hourlyRate)
+    const upgradePerLeak =
+      numeric(upgradeCost) * (Math.min(100, numeric(upgradeExposure)) / 100)
     const costPerLeak = laborPerLeak + upgradePerLeak
 
     return {
@@ -73,29 +92,32 @@ export function BusinessCase() {
   const results = useMemo(
     () =>
       proposals.map((proposal) => {
-        const prevented =
-          baseline.annualLeaks * (proposal.reduction / 100)
+        const reduction = numeric(proposal.reduction)
+        const implementationCost = numeric(proposal.implementationCost)
+        const annualCost = numeric(proposal.annualCost)
 
+        const prevented = baseline.annualLeaks * (reduction / 100)
         const grossSavings = prevented * baseline.costPerLeak
-        const annualNet = grossSavings - proposal.annualCost
-
-        const firstYearNet =
-          annualNet - proposal.implementationCost
+        const annualNet = grossSavings - annualCost
+        const firstYearNet = annualNet - implementationCost
 
         const roi =
-          proposal.implementationCost > 0
-            ? (firstYearNet / proposal.implementationCost) * 100
+          implementationCost > 0
+            ? (firstYearNet / implementationCost) * 100
             : null
 
         const payback =
-          proposal.implementationCost === 0
+          implementationCost === 0
             ? 0
             : annualNet > 0
-              ? (proposal.implementationCost / annualNet) * 12
+              ? (implementationCost / annualNet) * 12
               : null
 
         return {
           ...proposal,
+          reductionValue: reduction,
+          implementationCostValue: implementationCost,
+          annualCostValue: annualCost,
           prevented,
           grossSavings,
           annualNet,
@@ -107,15 +129,10 @@ export function BusinessCase() {
     [proposals, baseline],
   )
 
-  const updateProposal = (
-    id: number,
-    patch: Partial<Proposal>,
-  ) => {
+  const updateProposal = (id: number, patch: Partial<Proposal>) => {
     setProposals((current) =>
       current.map((proposal) =>
-        proposal.id === id
-          ? { ...proposal, ...patch }
-          : proposal,
+        proposal.id === id ? { ...proposal, ...patch } : proposal,
       ),
     )
   }
@@ -163,7 +180,77 @@ export function BusinessCase() {
         </p>
       </div>
 
-      <h2>1. Current operating impact</h2>
+      <h2>1. Simulation findings</h2>
+
+      {simulation ? (
+        <>
+          <p>
+            Current measurements from the running simulation. These
+            figures are separate from the annual financial projections.
+          </p>
+
+          <div className="cards">
+            <div className="card">
+              <small>Simulation elapsed time</small>
+              <strong>{number(simulation.elapsedMinutes)} min</strong>
+            </div>
+            <div className="card">
+              <small>Cross-department leaks</small>
+              <strong>{number(simulation.leaks)}</strong>
+              <small>Shipments routed to AFE</small>
+            </div>
+            <div className="card">
+              <small>Shipments packed</small>
+              <strong>{number(simulation.packed)}</strong>
+            </div>
+            <div className="card">
+              <small>Orders still waiting for items</small>
+              <strong>{number(simulation.incomplete)}</strong>
+            </div>
+            <div className="card">
+              <small>Orders ready to pack</small>
+              <strong>{number(simulation.ready)}</strong>
+            </div>
+          </div>
+
+          <h3>MINs 99 findings</h3>
+
+          <div className="cards">
+            <div className="card">
+              <small>MINs 99 status</small>
+              <strong>{simulation.min99Active ? 'Active' : 'Inactive'}</strong>
+            </div>
+            <div className="card">
+              <small>Total MINs 99 time</small>
+              <strong>{number(simulation.min99Minutes)} min</strong>
+            </div>
+            <div className="card">
+              <small>Existing shipments cleared</small>
+              <strong>{number(simulation.min99Cleared)}</strong>
+            </div>
+            <div className="card">
+              <small>Incoming demand deferred</small>
+              <strong>{number(simulation.min99Deferred)}</strong>
+            </div>
+          </div>
+
+          <p>
+            <small>
+              Deferred demand represents modeled shipments held from
+              release during MINs 99. It is not automatically counted
+              as lost sales, missed CPTs, or financial loss.
+            </small>
+          </p>
+        </>
+      ) : (
+        <p>
+          <small>
+            Start or run the simulation to display its measurements here.
+          </small>
+        </p>
+      )}
+
+      <h2>2. Current operating impact</h2>
       <p>
         Enter the estimated number of cross-department shipments
         rejected at SLAM during a typical operating day.
@@ -195,9 +282,7 @@ export function BusinessCase() {
             type="number"
             min="0"
             value={leaksPerDay}
-            onChange={(event) =>
-              setLeaksPerDay(numeric(event.target.value))
-            }
+            onChange={(event) => setLeaksPerDay(event.target.value)}
           />
         </label>
 
@@ -208,11 +293,7 @@ export function BusinessCase() {
             min="0"
             max="366"
             value={operatingDays}
-            onChange={(event) =>
-              setOperatingDays(
-                Math.min(366, numeric(event.target.value)),
-              )
-            }
+            onChange={(event) => setOperatingDays(event.target.value)}
           />
         </label>
 
@@ -223,9 +304,7 @@ export function BusinessCase() {
             min="0"
             step="0.5"
             value={recoveryMinutes}
-            onChange={(event) =>
-              setRecoveryMinutes(numeric(event.target.value))
-            }
+            onChange={(event) => setRecoveryMinutes(event.target.value)}
           />
         </label>
 
@@ -236,9 +315,7 @@ export function BusinessCase() {
             min="0"
             step="0.5"
             value={hourlyRate}
-            onChange={(event) =>
-              setHourlyRate(numeric(event.target.value))
-            }
+            onChange={(event) => setHourlyRate(event.target.value)}
           />
         </label>
 
@@ -249,9 +326,7 @@ export function BusinessCase() {
             min="0"
             step="0.5"
             value={upgradeCost}
-            onChange={(event) =>
-              setUpgradeCost(numeric(event.target.value))
-            }
+            onChange={(event) => setUpgradeCost(event.target.value)}
           />
         </label>
 
@@ -262,11 +337,7 @@ export function BusinessCase() {
             min="0"
             max="100"
             value={upgradeExposure}
-            onChange={(event) =>
-              setUpgradeExposure(
-                Math.min(100, numeric(event.target.value)),
-              )
-            }
+            onChange={(event) => setUpgradeExposure(event.target.value)}
           />
         </label>
       </div>
@@ -280,7 +351,7 @@ export function BusinessCase() {
         </p>
       </div>
 
-      <h2>2. Proposed solutions</h2>
+      <h2>3. Proposed solutions</h2>
       <p>
         Create different improvement proposals. Estimate how much each
         solution could reduce leaks and enter its implementation and
@@ -307,9 +378,7 @@ export function BusinessCase() {
               <input
                 value={proposal.name}
                 onChange={(event) =>
-                  updateProposal(proposal.id, {
-                    name: event.target.value,
-                  })
+                  updateProposal(proposal.id, { name: event.target.value })
                 }
               />
             </label>
@@ -323,10 +392,10 @@ export function BusinessCase() {
                 value={proposal.reduction}
                 onChange={(event) =>
                   updateProposal(proposal.id, {
-                    reduction: Math.min(
-                      100,
-                      numeric(event.target.value),
-                    ),
+                    reduction:
+                      event.target.value === ''
+                        ? ''
+                        : numeric(event.target.value),
                   })
                 }
               />
@@ -340,7 +409,10 @@ export function BusinessCase() {
                 value={proposal.implementationCost}
                 onChange={(event) =>
                   updateProposal(proposal.id, {
-                    implementationCost: numeric(event.target.value),
+                    implementationCost:
+                      event.target.value === ''
+                        ? ''
+                        : numeric(event.target.value),
                   })
                 }
               />
@@ -354,7 +426,10 @@ export function BusinessCase() {
                 value={proposal.annualCost}
                 onChange={(event) =>
                   updateProposal(proposal.id, {
-                    annualCost: numeric(event.target.value),
+                    annualCost:
+                      event.target.value === ''
+                        ? ''
+                        : numeric(event.target.value),
                   })
                 }
               />
@@ -366,9 +441,7 @@ export function BusinessCase() {
                 rows={3}
                 value={proposal.pros}
                 onChange={(event) =>
-                  updateProposal(proposal.id, {
-                    pros: event.target.value,
-                  })
+                  updateProposal(proposal.id, { pros: event.target.value })
                 }
                 placeholder="What are the benefits of this solution?"
               />
@@ -380,9 +453,7 @@ export function BusinessCase() {
                 rows={3}
                 value={proposal.cons}
                 onChange={(event) =>
-                  updateProposal(proposal.id, {
-                    cons: event.target.value,
-                  })
+                  updateProposal(proposal.id, { cons: event.target.value })
                 }
                 placeholder="What could make this solution difficult?"
               />
@@ -410,9 +481,7 @@ export function BusinessCase() {
               <div className="card">
                 <small>First-year ROI</small>
                 <strong>
-                  {result.roi === null
-                    ? 'N/A'
-                    : `${result.roi.toFixed(1)}%`}
+                  {result.roi === null ? 'N/A' : `${result.roi.toFixed(1)}%`}
                 </strong>
               </div>
               <div className="card">
@@ -439,7 +508,7 @@ export function BusinessCase() {
         + Add another proposed solution
       </button>
 
-      <h2>3. Compare proposed solutions</h2>
+      <h2>4. Compare proposed solutions</h2>
 
       {results.length === 0 ? (
         <p>Add a proposal to compare potential improvements.</p>
@@ -461,14 +530,12 @@ export function BusinessCase() {
                 <tr
                   key={result.id}
                   style={
-                    result.id === best?.id
-                      ? { fontWeight: 700 }
-                      : undefined
+                    result.id === best?.id ? { fontWeight: 700 } : undefined
                   }
                 >
                   <td>{result.name}</td>
-                  <td>{result.reduction}%</td>
-                  <td>{money(result.implementationCost)}</td>
+                  <td>{result.reductionValue}%</td>
+                  <td>{money(result.implementationCostValue)}</td>
                   <td>{money(result.annualNet)}</td>
                   <td>{money(result.firstYearNet)}</td>
                   <td>
@@ -497,8 +564,12 @@ export function BusinessCase() {
         </div>
       )}
 
-      <h2>4. Scope and limitations</h2>
+      <h2>5. Scope and limitations</h2>
       <ul>
+        <li>
+          Simulation measurements are modeled outputs, not verified
+          workplace records.
+        </li>
         <li>
           Shipping-upgrade exposure is an estimated probability,
           not a confirmed upgrade charge for every shipment.
@@ -506,6 +577,10 @@ export function BusinessCase() {
         <li>
           Labor cost represents estimated recovery time multiplied
           by the entered hourly rate.
+        </li>
+        <li>
+          Deferred MINs 99 demand is not automatically a missed-CPT
+          penalty or a financial loss.
         </li>
         <li>
           The model does not currently calculate confirmed missed-CPT
