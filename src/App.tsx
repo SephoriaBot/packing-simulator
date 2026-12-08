@@ -39,7 +39,8 @@ const SLIDERS: Slider[] = [
   { key: 'otherWalls', label: 'Other department walls open', min: 0, max: 28, step: 1 },
   { key: 'shipmentsPerHour', label: 'Shipments per hour', min: 100, max: 6000, step: 60 },
   { key: 'packers', label: 'Packers working', min: 0, max: MAX_PACKERS, step: 1 },
-  { key: 'packerRate', label: 'Packer speed (items/hour)', min: 60, max: 300, step: 10 },
+  { key: 'packerRate', label: 'Base packer speed (items/hour)', min: 60, max: 300, step: 10 },
+  { key: 'packerVariation', label: 'Packer rate variation (%)', min: 0, max: 50, step: 5 },
   { key: 'sorters', label: 'Sorters working', min: 0, max: MAX_SORTERS, step: 1 },
   { key: 'sorterRate', label: 'Sorter speed (items/hour)', min: 100, max: 400, step: 10 },
   { key: 'inductors', label: 'Inductors working', min: 0, max: 30, step: 1 },
@@ -218,6 +219,7 @@ export default function App() {
     shipmentsPerHour: pin.shipmentsPerHour,
     packers: pin.packers,
     packerRate: pin.packerRate,
+    packerVariation: pin.packerVariation,
     sorters: pin.sorters,
     sorterRate: pin.sorterRate,
     inductors: pin.inductors,
@@ -300,7 +302,6 @@ export default function App() {
     0,
   )
 
-  // Estimates based on simulated cross-department rejections.
   const rejected = flow.diverted
   const recoveryHours = (rejected * recoveryAvg) / 60
   const laborCost = recoveryHours * hourlyRate
@@ -314,6 +315,29 @@ export default function App() {
     Math.max(0, flow.packed - rejected) * baseKick
   const estimatedKickouts = rejected + otherKickouts
   const estimatedSlamHours = (estimatedKickouts * slamMin) / 60
+
+  const activePackerRates = flow.packerRates ?? []
+  const activePackerOutput = flow.packerOutput ?? []
+  const averagePackerRate =
+    activePackerRates.length > 0
+      ? activePackerRates.reduce((total, rate) => total + rate, 0) /
+        activePackerRates.length
+      : 0
+  const totalPackerOutput = activePackerOutput.reduce(
+    (total, output) => total + output,
+    0,
+  )
+  const currentHour = Math.floor(flow.t / 60) + 1
+
+  const currentSpeeds = {
+    ...speeds(ctl),
+    packers:
+      activePackerRates.length > 0
+        ? activePackerRates.reduce((total, rate) => total + rate, 0) /
+          60 /
+          Math.max(1, ctl.itemsPerOrder)
+        : speeds(ctl).packers,
+  }
 
   const setPinNumber = (
     key: 'incomplete' | 'ready' | 'tote',
@@ -376,14 +400,12 @@ export default function App() {
         >
           Predict
         </button>
-
         <button
-  className={page === 'business' ? 'on' : ''}
-  onClick={() => setPage('business')}
->
-  Business case
-</button>
-
+          className={page === 'business' ? 'on' : ''}
+          onClick={() => setPage('business')}
+        >
+          Business case
+        </button>
       </nav>
 
       {page === 'present' ? (
@@ -478,6 +500,104 @@ export default function App() {
               <small>Waiting in their department queues</small>
             </div>
           </div>
+
+          <h2>Individual packer performance</h2>
+
+          <div className="cards">
+            <div className="card">
+              <small>Active packers</small>
+              <strong>{number(activePackerRates.length)}</strong>
+              <small>Current hour: {currentHour}</small>
+            </div>
+
+            <div className="card">
+              <small>Average individual rate</small>
+              <strong>{averagePackerRate.toFixed(1)}</strong>
+              <small>Items per hour per packer</small>
+            </div>
+
+            <div className="card">
+              <small>Combined packing capacity</small>
+              <strong>{currentSpeeds.packers.toFixed(1)}</strong>
+              <small>Orders per minute at current rates</small>
+            </div>
+
+            <div className="card">
+              <small>Actual orders packed this minute</small>
+              <strong>{totalPackerOutput.toFixed(2)}</strong>
+              <small>Limited by available ready orders</small>
+            </div>
+          </div>
+
+          {activePackerRates.length > 0 ? (
+            <details>
+              <summary><strong>View individual packer rates</strong></summary>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Packer</th>
+                    <th>Rate (items/hr)</th>
+                    <th>Output (orders/min)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activePackerRates.map((rate, index) => (
+                    <tr key={index}>
+                      <td>{index + 1}</td>
+                      <td>{rate.toFixed(1)}</td>
+                      <td>{(activePackerOutput[index] ?? 0).toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          ) : (
+            <p>
+              <small>
+                Start the simulation to generate individual packer rates.
+              </small>
+            </p>
+          )}
+
+          <h2>MINs 99 operational impact</h2>
+
+          <div className="cards">
+            <div className="card">
+              <small>MINs 99 status</small>
+              <strong>{ctl.min99 ? 'Active' : 'Inactive'}</strong>
+              <small>
+                {ctl.min99
+                  ? 'New AFE releases are held'
+                  : 'Normal release behavior'}
+              </small>
+            </div>
+
+            <div className="card">
+              <small>Time running MINs 99</small>
+              <strong>{number(flow.min99Minutes ?? 0)} min</strong>
+              <small>Cumulative active time</small>
+            </div>
+
+            <div className="card">
+              <small>Existing AFE shipments packed during MINs 99</small>
+              <strong>{number(flow.min99Cleared ?? 0)}</strong>
+              <small>Completed through normal packing</small>
+            </div>
+
+            <div className="card">
+              <small>Incoming demand deferred</small>
+              <strong>{number(flow.min99Deferred ?? 0)}</strong>
+              <small>Estimated shipments held from release</small>
+            </div>
+          </div>
+
+          <p>
+            <small>
+              MINs 99 does not instantly empty AFE chutes. Existing work
+              continues through sorting and packing. The deferred-demand
+              figure estimates incoming shipments held while MINs 99 is active.
+            </small>
+          </p>
 
           <h2>Cross-department rejection impact</h2>
 
@@ -579,10 +699,11 @@ export default function App() {
           <table>
             <tbody>
               {(['pick', 'inductors', 'sorters', 'packers'] as const).map((key) => {
-                const rates = speeds(ctl)
                 const slowest = (
                   ['inductors', 'sorters', 'packers'] as const
-                ).reduce((a, b) => rates[a] <= rates[b] ? a : b)
+                ).reduce((a, b) =>
+                  currentSpeeds[a] <= currentSpeeds[b] ? a : b
+                )
 
                 const names = {
                   pick: 'Pick sends',
@@ -595,7 +716,7 @@ export default function App() {
                   <tr key={key}>
                     <td>{names[key]}</td>
                     <td>
-                      {rates[key].toFixed(1)} orders/min
+                      {currentSpeeds[key].toFixed(1)} orders/min
                       {key === slowest && key !== 'pick' ? ' · Slowest' : ''}
                     </td>
                   </tr>
@@ -609,18 +730,28 @@ export default function App() {
 
             {SLIDERS.map((slider) => (
               <label key={slider.key}>
-                {slider.label}: {Number(ctl[slider.key]).toFixed(
-                  slider.step < 1 ? 1 : 0,
-                )}
+                {slider.label}:{' '}
+                {slider.key === 'packerVariation'
+                  ? `${Math.round(Number(ctl[slider.key] ?? 0) * 100)}%`
+                  : Number(ctl[slider.key]).toFixed(
+                      slider.step < 1 ? 1 : 0,
+                    )}
                 <input
                   type="range"
                   min={slider.min}
                   max={slider.max}
                   step={slider.step}
-                  value={Number(ctl[slider.key])}
+                  value={
+                    slider.key === 'packerVariation'
+                      ? Number(ctl[slider.key] ?? 0) * 100
+                      : Number(ctl[slider.key])
+                  }
                   onChange={(event) =>
                     update({
-                      [slider.key]: Number(event.target.value),
+                      [slider.key]:
+                        slider.key === 'packerVariation'
+                          ? Number(event.target.value) / 100
+                          : Number(event.target.value),
                     } as Partial<Controls>)
                   }
                 />
@@ -801,9 +932,9 @@ export default function App() {
           </details>
         </section>
       ) : page === 'business' ? (
-  <BusinessCase />
-) : (
-  <section className="sim">
+        <BusinessCase />
+      ) : (
+        <section className="sim">
           <p>
             Enter current operating conditions to forecast chute pressure
             and compare possible interventions.
@@ -885,14 +1016,24 @@ export default function App() {
                   type="number"
                   min={0}
                   step={slider.step}
-                  value={Number(pin[slider.key])}
+                  value={
+                    slider.key === 'packerVariation'
+                      ? Number(pin[slider.key] ?? 0) * 100
+                      : Number(pin[slider.key])
+                  }
                   onChange={(event) =>
                     setPin((current) => ({
                       ...current,
-                      [slider.key]: Math.max(
-                        0,
-                        Number(event.target.value) || 0,
-                      ),
+                      [slider.key]:
+                        slider.key === 'packerVariation'
+                          ? Math.max(
+                              0,
+                              Number(event.target.value) || 0,
+                            ) / 100
+                          : Math.max(
+                              0,
+                              Number(event.target.value) || 0,
+                            ),
                     }))
                   }
                 />
