@@ -6,6 +6,8 @@ const db = createClient({
   authToken: process.env.TURSO_AUTH_TOKEN!,
 })
 
+const SLAM_MIN = 5
+
 async function ensureSchema() {
   await db.execute(`
     CREATE TABLE IF NOT EXISTS leak_reports (
@@ -26,9 +28,6 @@ async function ensureSchema() {
 const getBody = (req: any) =>
   typeof req.body === 'string' ? JSON.parse(req.body) : req.body
 
-const field = (body: any, snake: string, camel: string) =>
-  body?.[snake] ?? body?.[camel]
-
 export default async function handler(req: any, res: any) {
   try {
     await ensureSchema()
@@ -37,21 +36,15 @@ export default async function handler(req: any, res: any) {
       const body = getBody(req)
 
       const source = String(body?.source ?? '').trim()
-      const outcome = String(body?.outcome ?? '')
-      const lostMin = Number(field(body, 'lost_min', 'lostMin'))
-      const lostLabel = String(field(body, 'lost_label', 'lostLabel') ?? '')
-      const localDay = String(field(body, 'local_day', 'localDay') ?? '')
-      const localHour = Number(field(body, 'local_hour', 'localHour'))
+      const localDay = String(body?.localDay ?? body?.local_day ?? '')
+      const localHour = Number(body?.localHour ?? body?.local_hour)
+
       const wall = body?.wall == null ? null : Number(body.wall)
       const packer = body?.packer == null ? null : Number(body.packer)
 
       if (
         !source ||
         source.toUpperCase() === 'AFE' ||
-        !['packed_fine', 'replacement_found', 'kicked_out'].includes(outcome) ||
-        !Number.isFinite(lostMin) ||
-        lostMin < 0 ||
-        !lostLabel ||
         !/^\d{4}-\d{2}-\d{2}$/.test(localDay) ||
         !Number.isInteger(localHour) ||
         localHour < 0 ||
@@ -72,9 +65,9 @@ export default async function handler(req: any, res: any) {
         `,
         args: [
           source,
-          outcome,
-          lostMin,
-          lostLabel,
+          'kicked_out',
+          SLAM_MIN,
+          'SLAM kickout (5 min estimate)',
           wall,
           packer,
           localDay,
@@ -101,7 +94,9 @@ export default async function handler(req: any, res: any) {
       const id = Number(req.query?.id ?? body?.id)
 
       if (!Number.isInteger(id) || id <= 0) {
-        return res.status(400).json({ error: 'A valid report ID is required.' })
+        return res.status(400).json({
+          error: 'A valid report ID is required.',
+        })
       }
 
       await db.execute({

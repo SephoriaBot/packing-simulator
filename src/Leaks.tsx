@@ -16,20 +16,6 @@ type Row = {
 
 const KNOWN_SOURCES = ['SMART_PACK', 'PACK_SINGLES'] as const
 
-const OUTCOMES: [string, string][] = [
-  ['packed_fine', 'Packed fine'],
-  ['replacement_found', 'Wrong package, found a replacement'],
-  ['kicked_out', 'Kicked out'],
-]
-
-export const LOST: [string, number][] = [
-  ['Under 1 min', 0.5],
-  ['1 to 3 min', 2],
-  ['3 to 5 min', 4],
-  ['Over 5 min', 7],
-]
-
-const OUTCOME_NAME = Object.fromEntries(OUTCOMES)
 const srcName = (s: string) =>
   DEPT_NAME[s as keyof typeof DEPT_NAME] ?? s.replace(/_/g, ' ')
 
@@ -62,8 +48,6 @@ const choice = (on: boolean) => `act choice ${on ? '' : 'alt'}`
 export function LogLeak() {
   const [source, setSource] = useState('')
   const [customSource, setCustomSource] = useState('')
-  const [outcome, setOutcome] = useState('')
-  const [lost, setLost] = useState<number | null>(null)
   const [wall, setWall] = useState(keep('leakWall') ?? '')
   const [packer, setPacker] = useState(keep('leakPacker') ?? '')
   const [msg, setMsg] = useState('')
@@ -83,46 +67,45 @@ export function LogLeak() {
     refresh()
   }, [])
 
-  const save = async () => {
-    if (!selectedSource || selectedSource.toUpperCase() === 'AFE' || !outcome || lost === null) {
-      setMsg('Choose a non-AFE department, an outcome, and a time estimate.')
-      return
-    }
-
-    const now = new Date()
-    keep('leakWall', wall)
-    keep('leakPacker', packer)
-
-    try {
-      const r = await fetch('/api/reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source: selectedSource,
-          outcome,
-          lostMin: LOST[lost][1],
-          lostLabel: LOST[lost][0],
-          wall: wall ? Number(wall) : null,
-          packer: packer ? Number(packer) : null,
-          localDay: dayStr(now),
-          localHour: now.getHours(),
-        }),
-      })
-
-      const d = await r.json()
-      if (!r.ok) throw new Error(d.error || 'Could not save')
-
-      setLastId(d.id)
-      setMsg('Saved.')
-      setSource('')
-      setCustomSource('')
-      setOutcome('')
-      setLost(null)
-      refresh()
-    } catch {
-      setMsg('Could not save. Check your connection and try again.')
-    }
+  
+const save = async () => {
+  if (!selectedSource || selectedSource.toUpperCase() === 'AFE') {
+    setMsg('Choose a non-AFE department.')
+    return
   }
+
+  const now = new Date()
+  keep('leakWall', wall)
+  keep('leakPacker', packer)
+
+  try {
+    const r = await fetch('/api/reports', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: selectedSource,
+        outcome: 'kicked_out',
+        lostMin: SLAM_MIN,
+        lostLabel: 'SLAM kickout (5 min estimate)',
+        wall: wall ? Number(wall) : null,
+        packer: packer ? Number(packer) : null,
+        localDay: dayStr(now),
+        localHour: now.getHours(),
+      }),
+    })
+
+    const d = await r.json()
+    if (!r.ok) throw new Error(d.error || 'Could not save')
+
+    setLastId(d.id)
+    setMsg('Leak logged successfully.')
+    setSource('')
+    setCustomSource('')
+    refresh()
+  } catch {
+    setMsg('Could not save. Check your connection and try again.')
+  }
+}
 
   const undo = async () => {
     if (lastId === null) return
@@ -139,9 +122,7 @@ export function LogLeak() {
   }
 
   const ready = !!selectedSource &&
-    selectedSource.toUpperCase() !== 'AFE' &&
-    !!outcome &&
-    lost !== null
+  selectedSource.toUpperCase() !== 'AFE'
 
   return (
     <section className="sim">
@@ -191,62 +172,8 @@ export function LogLeak() {
         </label>
       )}
 
-      <h2>2. What happened?</h2>
-
-      {OUTCOMES.map(([k, text]) => (
-        <button
-          key={k}
-          className={choice(outcome === k)}
-          onClick={() => {
-            setOutcome(k)
-            setMsg('')
-          }}
-        >
-          {text}
-        </button>
-      ))}
-
-      <h2>3. How much time did it cost?</h2>
-
-      {LOST.map(([text], i) => (
-        <button
-          key={text}
-          className={choice(lost === i)}
-          onClick={() => {
-            setLost(i)
-            setMsg('')
-          }}
-        >
-          {text}
-        </button>
-      ))}
-
-      <details>
-        <summary><strong>Wall and packer (optional)</strong></summary>
-
-        <label>
-          Wall{' '}
-          <select value={wall} onChange={(e) => setWall(e.target.value)}>
-            <option value="">Not sure</option>
-            {Array.from({ length: WALLS }, (_, i) => (
-              <option key={i} value={i + 1}>{i + 1}</option>
-            ))}
-          </select>
-        </label>
-
-        <label>
-          Packer{' '}
-          <select value={packer} onChange={(e) => setPacker(e.target.value)}>
-            <option value="">Not sure</option>
-            {Array.from({ length: PACKERS }, (_, i) => (
-              <option key={i} value={i + 1}>{i + 1}</option>
-            ))}
-          </select>
-        </label>
-      </details>
-
       <button className="act choice" onClick={save} disabled={!ready}>
-        Save this leak
+        Log leak
       </button>
 
       {msg && (
@@ -453,10 +380,10 @@ export function LeakReport() {
 
           <p>
             <small>
-              Outcomes: {Object.values(OUTCOME_NAME).join(', ')}.
-              Hours lost use the selected time range midpoint and are estimates.
-              This manual report is separate from the automatic simulation leak log.
-            </small>
+  Every manually logged entry represents a SLAM kickout.
+  Rework time is estimated at {SLAM_MIN} minutes per leak.
+  This manual report is separate from the automatic simulation leak log.
+</small>
           </p>
         </>
       )}
