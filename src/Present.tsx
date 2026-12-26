@@ -5,8 +5,8 @@ import { DEFAULT_CTL, initial, tick, type Controls } from './flow'
 type Go = (page: 'losses' | 'pack' | 'sim' | 'predict') => void
 
 const BASE_KICK = 0.17
-const SLAM_MIN = 5
-const RECOVERY_MIN = 5
+const SLAM_MIN = 7
+const RECOVERY_MIN = 7
 const HOURLY_RATE = 22
 const UPGRADE_COST = 8
 const UPGRADE_EXPOSURE = 0.95

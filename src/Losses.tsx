@@ -4,11 +4,12 @@ export function Losses() {
   const [v, setV] = useState({
     stations: '98',
     rate: '150',
-    items: '3',
+    items: '5',
+    leakItems: '1',
     hours: '10',
     leak: '10',
     swing: '2',
-    minutes: '5',
+    minutes: '7',
     wage: '22',
   })
 
@@ -16,13 +17,13 @@ export function Losses() {
   const fmt = (x: number) => Math.round(x).toLocaleString()
   const money = (x: number) => `$${fmt(x)}`
 
-  const orders = num('items') > 0
-    ? (num('stations') * num('rate') * num('hours')) / num('items')
-    : 0
+  const totalItems = num('stations') * num('rate') * num('hours')
 
   const scenario = (label: string, percent: number) => {
     const rate = Math.min(100, Math.max(0, percent))
-    const leaks = (orders * rate) / 100
+    const share = rate / 100
+    const avgItems = share * num('leakItems') + (1 - share) * num('items')
+    const leaks = avgItems > 0 ? (totalItems / avgItems) * share : 0
     const lost = (leaks * num('minutes')) / 60
     return { label, rate, leaks, lost, cost: lost * num('wage') }
   }
@@ -79,7 +80,8 @@ export function Losses() {
       {field('swing', 'Deviation (plus or minus points)')}
       {field('stations', 'Stations running')}
       {field('rate', 'Items per station per hour')}
-      {field('items', 'Items per order')}
+      {field('items', 'Items per normal order')}
+      {field('leakItems', 'Items per leaked order')}
       {field('hours', 'Hours per shift')}
       {field('minutes', 'Rework minutes per leak')}
       {field('wage', 'Labor cost per hour ($)')}
