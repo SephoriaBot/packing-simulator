@@ -1,6 +1,6 @@
 
 import { useEffect, useMemo, useState } from 'react'
-import { LogLeak, LeakReport } from './Leaks'
+import { Losses } from './Losses'
 import { Present } from './Present'
 import { NON_AFE_DEPTS } from './sim'
 import { BusinessCase } from './BusinessCase'
@@ -21,7 +21,7 @@ import {
   type Plan,
 } from './flow'
 
-type Page = 'present' | 'log' | 'report' | 'sim' | 'predict' | 'business'
+type Page = 'present' | 'losses' | 'sim' | 'predict' | 'business'
 
 type Slider = {
   key: Exclude<
@@ -409,16 +409,10 @@ export default function App() {
           Walkthrough
         </button>
         <button
-          className={page === 'log' ? 'on' : ''}
-          onClick={() => setPage('log')}
+          className={page === 'losses' ? 'on' : ''}
+          onClick={() => setPage('losses')}
         >
-          Log a leak
-        </button>
-        <button
-          className={page === 'report' ? 'on' : ''}
-          onClick={() => setPage('report')}
-        >
-          Leak report
+          Projected losses
         </button>
         <button
           className={page === 'sim' ? 'on' : ''}
@@ -446,10 +440,8 @@ export default function App() {
             setPage(destination === 'pack' ? 'sim' : destination)
           }
         />
-      ) : page === 'log' ? (
-        <LogLeak />
-      ) : page === 'report' ? (
-        <LeakReport />
+      ) : page === 'losses' ? (
+        <Losses />
       ) : page === 'sim' ? (
         <section className="sim">
           <p>

@@ -2,7 +2,7 @@
 import { useMemo, useState } from 'react'
 import { DEFAULT_CTL, initial, tick, type Controls } from './flow'
 
-type Go = (page: 'log' | 'report' | 'pack' | 'sim' | 'predict') => void
+type Go = (page: 'losses' | 'pack' | 'sim' | 'predict') => void
 
 const BASE_KICK = 0.17
 const SLAM_MIN = 5
@@ -256,8 +256,8 @@ export function Present({ go }: { go: Go }) {
             and department capacity to identify potential backups.
           </p>
           <p>
-            <strong>Track incidents:</strong> record observed leaks
-            and review their causes and recovery impact.
+            <strong>Project losses:</strong> estimate leaks, labor hours,
+            and cost from a baseline leak rate.
           </p>
           <div className="switches">
             <button className="act" onClick={() => go('sim')}>
@@ -266,11 +266,8 @@ export function Present({ go }: { go: Go }) {
             <button className="act alt" onClick={() => go('predict')}>
               Open Predict
             </button>
-            <button className="act alt" onClick={() => go('log')}>
-              Log a leak
-            </button>
-            <button className="act alt" onClick={() => go('report')}>
-              View report
+            <button className="act alt" onClick={() => go('losses')}>
+              Projected losses
             </button>
           </div>
         </>
